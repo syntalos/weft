@@ -1,0 +1,192 @@
+/*
+ * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ */
+
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+
+#include "clockfilter.h"
+#include "messages.h"
+#include "types.h"
+
+namespace weft
+{
+
+/** Monotonic host time in microseconds, from std::chrono::steady_clock. */
+int64_t steadyClockUs();
+
+/**
+ * Source of host timestamps for pings and request bookkeeping.
+ * Programs with a clock of their own (like the Syntalos master clock) pass it here.
+ */
+using HostClock = std::function<int64_t()>;
+
+struct SessionOptions {
+    HostClock hostClock{steadyClockUs};
+    size_t clockWindow{64};              /// accepted ping exchanges the clock offset is estimated from
+    size_t maxPendingOutput{256 * 1024}; /// send() fails once this many bytes wait to be written
+};
+
+/**
+ * Counters of everything a session has received. They are only reset by Session::reset().
+ */
+struct SessionStats {
+    uint64_t framesReceived{0};
+    uint64_t crcErrors{0};
+    uint64_t framingErrors{0};
+    uint64_t malformedMessages{0}; /// valid frames of an unknown type or with an unexpected payload
+    uint64_t unmatchedReplies{0};  /// replies to requests that are not (or no longer) waiting
+
+    uint64_t digitalEvents{0};
+    uint64_t lostDigitalEvents{0}; /// as reported by the board (EVENT_OVERFLOW)
+    uint64_t adcBlocks{0};
+    uint64_t droppedAdcBlocks{0}; /// as reported by the board
+};
+
+/**
+ * Receives what Session decodes. All methods do nothing by default.
+ *
+ * They are called from within Session::receive() and Session::expireRequests(), on the
+ * thread that called them. Handlers may send new requests, but must not call receive(),
+ * expireRequests() or reset() themselves.
+ */
+class SessionHandler
+{
+public:
+    virtual ~SessionHandler() = default;
+
+    virtual void onDigitalEvent(const DigitalEvent &event);
+    virtual void onAdcBlock(const AdcBlock &block);
+
+    /** The board lost @p lostCount digital events, as its event queue was full. */
+    virtual void onEventOverflow(uint32_t lostCount);
+
+    /** A request sent with Session::send() was answered, rejected or timed out. */
+    virtual void onReply(const Reply &reply);
+
+    /** A ping exchange passed the congestion filter. */
+    virtual void onClockSample(const ClockSample &sample);
+
+    /** Any ping exchange, accepted by the filter or not, e.g. for link statistics. */
+    virtual void onPingExchange(int64_t rttUs, bool accepted);
+
+    virtual void onDeviceLog(LogLevel level, std::string_view text);
+};
+
+/**
+ * The host side of the Weft protocol, without any I/O.
+ *
+ * Session turns requests into bytes and received bytes into decoded messages, matches
+ * replies to requests and keeps the clock offset estimate up to date. It never reads or
+ * writes anything itself, so it fits into whatever I/O model a program uses: a poll()
+ * loop, Qt signals, or the blocking Board helper. Bytes to send collect in an output
+ * queue, which the program writes to the port and then consumes.
+ *
+ * A typical event loop:
+ *
+ * @code
+ *   // the port became readable: take the host time first, it dates ping replies
+ *   const int64_t rxTime = clock();
+ *   session.receive(readBytes(), handler, rxTime);
+ *
+ *   // something to send
+ *   session.send(weft::WriteDigital{.pin = 12, .level = true}, lineId);
+ *
+ *   // the port is writable, or something was just queued
+ *   const size_t n = writeBytes(session.pendingOutput());
+ *   session.consumeOutput(n);
+ * @endcode
+ *
+ * Session is not thread-safe.
+ */
+class Session
+{
+public:
+    explicit Session(SessionOptions options = {});
+    ~Session();
+    Session(const Session &) = delete;
+    Session &operator=(const Session &) = delete;
+
+    /**
+     * Forget all state, as after connecting to a board anew.
+     * Requests in flight are dropped without a call to SessionHandler::onReply().
+     */
+    void reset();
+
+    /**
+     * Queue a request.
+     *
+     * Its reply ends up in SessionHandler::onReply(), carrying @p tag so callers can tell
+     * what the request was for. At most 256 requests, pings included, can be in flight.
+     */
+    Result<RequestId> send(const Command &command, uint64_t tag = 0);
+
+    /**
+     * Queue a ping, timestamped with the host clock.
+     * Its reply is consumed by the session and only reported via onClockSample().
+     *
+     * Send pings at irregular intervals. USB moves data in 1 ms frames, and pings with a fixed
+     * period keep hitting the same phase of that frame clock, which may be one with a slow round
+     * trip; the congestion filter then rejects nearly every exchange for a long time.
+     */
+    Result<RequestId> sendPing();
+
+    /**
+     * Stop waiting for a request's reply, e.g. after giving up on it.
+     * A reply that still arrives is counted in SessionStats::unmatchedReplies.
+     */
+    void cancel(RequestId id);
+
+    /** Bytes waiting to be written to the port; valid until the session is changed again. */
+    std::span<const std::byte> pendingOutput() const;
+
+    /** Remove @p count written bytes from the front of the output queue. */
+    void consumeOutput(size_t count);
+
+    bool hasPendingOutput() const;
+
+    /**
+     * Decode received bytes and pass the messages they complete to @p handler.
+     *
+     * @param rxHostUs Host time the bytes arrived at, used to date ping replies.
+     *                 Taken from the host clock if not set.
+     */
+    void receive(std::span<const std::byte> data, SessionHandler &handler, std::optional<int64_t> rxHostUs = {});
+
+    /** Fail requests that have waited longer than @p maxAge, reporting them as timed out. */
+    void expireRequests(std::chrono::microseconds maxAge, SessionHandler &handler);
+
+    size_t requestsInFlight() const;
+
+    /** Current host time, from the configured host clock. */
+    int64_t hostNowUs() const;
+
+    const ClockFilter &clockFilter() const;
+
+    /** Convert a device timestamp to host time, once the clock offset is known. */
+    std::optional<int64_t> deviceToHostUs(uint64_t tDevUs) const;
+
+    /** Convert a host time to device time, e.g. to schedule an action with execAtUs. */
+    std::optional<uint64_t> hostToDeviceUs(int64_t hostUs) const;
+
+    /** What the board reported in the last IDENT reply this session received. */
+    const std::optional<BoardInfo> &boardInfo() const;
+
+    const SessionStats &stats() const;
+
+private:
+    class Private;
+    std::unique_ptr<Private> d;
+};
+
+} // namespace weft

@@ -1,0 +1,617 @@
+/*
+ * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ */
+
+#include "weft/session.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <format>
+
+#include "internal.h"
+#include "weft-adc.h"
+#include "weft-frame.h"
+#include "weft-protocol.h"
+
+namespace weft
+{
+
+using detail::makeError;
+using detail::Overloaded;
+
+int64_t steadyClockUs()
+{
+    using namespace std::chrono;
+    return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void SessionHandler::onDigitalEvent(const DigitalEvent &) {}
+
+void SessionHandler::onAdcBlock(const AdcBlock &) {}
+
+void SessionHandler::onEventOverflow(uint32_t) {}
+
+void SessionHandler::onReply(const Reply &) {}
+
+void SessionHandler::onClockSample(const ClockSample &) {}
+
+void SessionHandler::onPingExchange(int64_t, bool) {}
+
+void SessionHandler::onDeviceLog(LogLevel, std::string_view) {}
+
+namespace
+{
+
+// consumed output is only dropped from the front of the queue once it is this large
+constexpr size_t OUTPUT_COMPACT_THRESHOLD = 4096;
+
+/// a request payload, ready for framing
+struct EncodedRequest {
+    MessageType type{MessageType::None};
+    std::array<uint8_t, 16> payload{};
+    uint16_t len{0};
+
+    template<typename T>
+    void set(const T &msg)
+    {
+        static_assert(sizeof(T) <= sizeof(payload));
+        std::memcpy(payload.data(), &msg, sizeof(T));
+        len = sizeof(T);
+    }
+};
+
+bool isInputMode(PinMode mode)
+{
+    return mode == PinMode::DigitalIn || mode == PinMode::DigitalInPullUp || mode == PinMode::DigitalInPullDown;
+}
+
+EncodedRequest encode(const Command &command)
+{
+    EncodedRequest e;
+    e.type = messageTypeOf(command);
+    std::visit(
+        Overloaded{
+            [&](const Identify &) {},
+            [&](const Reset &) {
+                e.set(WeftMsgReset{WEFT_RESET_MAGIC});
+            },
+            [&](const RebootBootsel &) {
+                e.set(WeftMsgReset{WEFT_RESET_MAGIC});
+            },
+            [&](const SetPinMode &c) {
+                WeftMsgSetPinMode m{};
+                m.pin = c.pin;
+                m.mode = static_cast<uint8_t>(c.mode);
+                if (isInputMode(c.mode)) {
+                    m.flags = static_cast<uint8_t>(c.edges);
+                    if (c.reportInitial)
+                        m.flags |= WEFT_PINF_REPORT_INITIAL;
+                    m.param = c.debounceUs;
+                } else if (c.mode == PinMode::Pwm) {
+                    m.param = c.pwmFreqHz;
+                }
+                e.set(m);
+            },
+            [&](const SetAdc &c) {
+                WeftMsgSetAdc m{};
+                m.channel_mask = c.channelMask;
+                m.block_samples = c.blockSamples;
+                m.period_ns = c.periodNs;
+                e.set(m);
+            },
+            [&](const WriteDigital &c) {
+                WeftMsgWriteDigital m{};
+                m.pin = c.pin;
+                m.level = c.level ? 1 : 0;
+                m.exec_at_us = c.execAtUs;
+                e.set(m);
+            },
+            [&](const WritePwm &c) {
+                WeftMsgWritePwm m{};
+                m.pin = c.pin;
+                m.duty = c.duty;
+                m.freq_hz = c.freqHz;
+                m.exec_at_us = c.execAtUs;
+                e.set(m);
+            },
+            [&](const PulseDigital &c) {
+                WeftMsgPulseDigital m{};
+                m.pin = c.pin;
+                m.level = c.level ? 1 : 0;
+                m.duration_us = c.durationUs;
+                m.exec_at_us = c.execAtUs;
+                e.set(m);
+            },
+            [&](const PulsePwm &c) {
+                WeftMsgPulsePwm m{};
+                m.pin = c.pin;
+                m.duty = c.duty;
+                m.duration_us = c.durationUs;
+                m.exec_at_us = c.execAtUs;
+                e.set(m);
+            },
+            [&](const ReadAnalog &c) {
+                e.set(WeftMsgReadAnalogOnce{c.channel});
+            },
+            [&](const ReadDigital &c) {
+                e.set(WeftMsgReadDigitalOnce{c.pin});
+            },
+            [&](const StartStreams &c) {
+                e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
+            },
+            [&](const StopStreams &c) {
+                e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
+            },
+        },
+        command);
+    return e;
+}
+
+/// copy a fixed-layout payload, which may be followed by data a newer firmware added
+template<typename T>
+bool readPayload(const uint8_t *payload, uint16_t len, T &out)
+{
+    if (len < sizeof(T))
+        return false;
+    std::memcpy(&out, payload, sizeof(T));
+    return true;
+}
+
+BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
+{
+    BoardInfo info;
+    info.protoMajor = r.proto_major;
+    info.protoMinor = r.proto_minor;
+    info.fwMajor = r.fw_major;
+    info.fwMinor = r.fw_minor;
+    info.fwPatch = r.fw_patch;
+    info.chip = r.chip <= WEFT_CHIP_RP2350B ? static_cast<Chip>(r.chip) : Chip::Unknown;
+    const char *nameEnd = std::find(r.board, r.board + sizeof(r.board), '\0');
+    info.boardName.assign(r.board, nameEnd);
+    std::memcpy(info.uniqueId.data(), r.unique_id, info.uniqueId.size());
+    info.sysClockHz = r.sys_clock_hz;
+    info.gpioCount = r.gpio_count;
+    info.reservedPinMask = r.reserved_pin_mask;
+    info.pwmSlices = r.pwm_slices;
+    info.maxPayload = r.max_payload;
+    info.adcBasePin = r.adc_base_pin;
+    info.adcChannelCount = r.adc_channel_count;
+    info.adcExtChannelMask = r.adc_ext_channel_mask;
+    return info;
+}
+
+std::string rejectionText(MessageType request, uint8_t code)
+{
+    const auto error = static_cast<DeviceError>(code);
+    if (code > static_cast<uint8_t>(DeviceError::BadValue))
+        return std::format("{} rejected: error {}", toString(request), code);
+    return std::format("{} rejected: {}", toString(request), toString(error));
+}
+
+struct PendingRequest {
+    bool active{false};
+    MessageType type{MessageType::None};
+    uint64_t tag{0};
+    int64_t sentUs{0};
+
+    // SET_ADC: what the board will use once it accepts the request
+    std::optional<AdcTiming> adcTiming;
+    uint16_t adcMask{0};
+};
+
+} // namespace
+
+class Session::Private
+{
+public:
+    explicit Private(SessionOptions options)
+        : opts(std::move(options)),
+          clock(opts.clockWindow)
+    {
+        if (!opts.hostClock)
+            opts.hostClock = steadyClockUs;
+        weft_decoder_init(&dec);
+    }
+
+    SessionOptions opts;
+    ClockFilter clock;
+    WeftDecoder dec;
+
+    std::vector<std::byte> out;
+    size_t outOff{0};
+
+    std::array<PendingRequest, 256> pending{};
+    uint8_t lastSeq{0};
+    size_t inFlight{0};
+
+    std::optional<BoardInfo> board;
+    SessionStats stats;
+
+    // ADC configuration the board accepted last
+    std::optional<AdcTiming> adcTiming;
+    uint16_t adcMask{0};
+
+    size_t pendingBytes() const
+    {
+        return out.size() - outOff;
+    }
+
+    void release(uint8_t seq)
+    {
+        if (!pending[seq].active)
+            return;
+        pending[seq] = PendingRequest{};
+        inFlight--;
+    }
+
+    Result<RequestId> queue(const EncodedRequest &req, uint64_t tag, PendingRequest extra = {})
+    {
+        if (pendingBytes() + WEFT_ENCODED_MAX(req.len) > opts.maxPendingOutput)
+            return std::unexpected(
+                makeError(ErrorKind::QueueFull, "The board does not take data fast enough (output queue is full)"));
+        if (inFlight >= pending.size())
+            return std::unexpected(makeError(ErrorKind::QueueFull, "Too many requests are waiting for a reply"));
+
+        uint8_t seq = lastSeq;
+        do
+            seq++;
+        while (pending[seq].active);
+        lastSeq = seq;
+
+        if (outOff > OUTPUT_COMPACT_THRESHOLD) {
+            out.erase(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(outOff));
+            outOff = 0;
+        }
+        const size_t oldSize = out.size();
+        const size_t maxSize = WEFT_ENCODED_MAX(req.len);
+        out.resize(oldSize + maxSize);
+        const size_t n = weft_frame_encode(
+            reinterpret_cast<uint8_t *>(out.data() + oldSize),
+            maxSize,
+            static_cast<uint8_t>(req.type),
+            seq,
+            req.payload.data(),
+            req.len);
+        out.resize(oldSize + n);
+
+        extra.active = true;
+        extra.type = req.type;
+        extra.tag = tag;
+        extra.sentUs = opts.hostClock();
+        pending[seq] = std::move(extra);
+        inFlight++;
+        return static_cast<RequestId>(seq);
+    }
+
+    /// the request a reply answers, if it is still waiting for one
+    PendingRequest *match(uint8_t seq, MessageType request)
+    {
+        auto &req = pending[seq];
+        if (!req.active || req.type != request) {
+            stats.unmatchedReplies++;
+            return nullptr;
+        }
+        return &req;
+    }
+
+    void finish(uint8_t seq, SessionHandler &handler, Result<ReplyValue> result)
+    {
+        const PendingRequest req = pending[seq];
+        release(seq);
+
+        if (result.has_value() && req.type == MessageType::SetAdc) {
+            adcTiming = req.adcTiming;
+            adcMask = req.adcMask;
+        } else if (result.has_value() && req.type == MessageType::Reset) {
+            adcTiming.reset();
+            adcMask = 0;
+        }
+        if (req.type == MessageType::Ping)
+            return;
+
+        handler.onReply(
+            Reply{
+                .id = static_cast<RequestId>(seq),
+                .request = req.type,
+                .tag = req.tag,
+                .result = std::move(result),
+            });
+    }
+
+    void dispatch(SessionHandler &handler, int64_t rxHostUs);
+};
+
+void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
+{
+    stats.framesReceived++;
+    const auto type = static_cast<MessageType>(dec.type);
+    const uint8_t seq = dec.seq;
+    const uint8_t *payload = dec.payload;
+    const uint16_t len = dec.len;
+
+    switch (type) {
+    case MessageType::Pong: {
+        WeftMsgPong m;
+        if (!readPayload(payload, len, m))
+            break;
+        if (match(seq, MessageType::Ping))
+            release(seq);
+        // the echoed host time makes every PONG usable, even a late one; the filter judges it
+        const auto sample = clock.addExchange(
+            static_cast<int64_t>(m.t1_host_us),
+            rxHostUs,
+            static_cast<int64_t>(m.t_rx_us),
+            static_cast<int64_t>(m.t_tx_us));
+        if (sample.has_value())
+            handler.onClockSample(*sample);
+        const int64_t turnaround = static_cast<int64_t>(m.t_tx_us - m.t_rx_us);
+        handler.onPingExchange(rxHostUs - static_cast<int64_t>(m.t1_host_us) - turnaround, sample.has_value());
+        return;
+    }
+
+    case MessageType::DigitalEvent: {
+        WeftMsgDigitalEvent m;
+        if (!readPayload(payload, len, m))
+            break;
+        stats.digitalEvents++;
+        handler.onDigitalEvent(
+            DigitalEvent{
+                .pin = m.pin,
+                .level = m.level != 0,
+                .snapshot = (m.flags & WEFT_EVF_SNAPSHOT) != 0,
+                .lostBefore = (m.flags & WEFT_EVF_OVERFLOW_BEFORE) != 0,
+                .tDevUs = m.t_us,
+            });
+        return;
+    }
+
+    case MessageType::AdcBlock: {
+        WeftMsgAdcBlockHdr h;
+        if (!readPayload(payload, len, h))
+            break;
+        const unsigned nchan = static_cast<unsigned>(std::popcount(h.channel_mask));
+        const size_t dataSize = static_cast<size_t>(h.sample_count) * sizeof(uint16_t);
+        if (nchan == 0 || h.sample_count == 0 || h.sample_count % nchan != 0 || len < sizeof(h) + dataSize)
+            break;
+
+        AdcBlock block;
+        block.channelMask = h.channel_mask;
+        block.channelCount = nchan;
+        block.rowCount = h.sample_count / nchan;
+        block.tFirstUs = h.t_first_us;
+        block.periodNs = h.period_ns;
+        if (adcTiming.has_value() && h.channel_mask == adcMask && h.period_ns == adcTiming->periodNs)
+            block.periodTicks = adcTiming->periodTicks;
+        block.droppedBefore = h.dropped_blocks;
+        block.samples = std::span(reinterpret_cast<const std::byte *>(payload + sizeof(h)), dataSize);
+
+        stats.adcBlocks++;
+        stats.droppedAdcBlocks += h.dropped_blocks;
+        handler.onAdcBlock(block);
+        return;
+    }
+
+    case MessageType::EventOverflow: {
+        WeftMsgEventOverflow m;
+        if (!readPayload(payload, len, m))
+            break;
+        stats.lostDigitalEvents += m.lost_count;
+        handler.onEventOverflow(m.lost_count);
+        return;
+    }
+
+    case MessageType::Log: {
+        WeftMsgLogHdr h;
+        if (!readPayload(payload, len, h))
+            break;
+        const auto level = static_cast<LogLevel>(std::min<uint8_t>(h.level, WEFT_LOG_ERROR));
+        const std::string_view text(reinterpret_cast<const char *>(payload + sizeof(h)), len - sizeof(h));
+        handler.onDeviceLog(level, text);
+        return;
+    }
+
+    case MessageType::Ack: {
+        WeftMsgAck m;
+        if (!readPayload(payload, len, m))
+            break;
+        if (match(seq, static_cast<MessageType>(m.req_type)))
+            finish(seq, handler, Ack{});
+        return;
+    }
+
+    case MessageType::Nack: {
+        WeftMsgNack m;
+        if (!readPayload(payload, len, m))
+            break;
+        const auto request = static_cast<MessageType>(m.req_type);
+        if (match(seq, request))
+            finish(
+                seq,
+                handler,
+                std::unexpected(
+                    Error{
+                        .kind = ErrorKind::Rejected,
+                        .deviceError = static_cast<DeviceError>(m.error),
+                        .message = rejectionText(request, m.error),
+                    }));
+        return;
+    }
+
+    case MessageType::IdentReply: {
+        WeftMsgIdentReply m;
+        if (!readPayload(payload, len, m))
+            break;
+        if (match(seq, MessageType::IdentReq)) {
+            board = boardInfoFrom(m);
+            finish(seq, handler, *board);
+        }
+        return;
+    }
+
+    case MessageType::AdcOnce: {
+        WeftMsgAdcOnce m;
+        if (!readPayload(payload, len, m))
+            break;
+        if (match(seq, MessageType::ReadAnalogOnce))
+            finish(seq, handler, AnalogValue{.channel = m.channel, .value = m.value, .tDevUs = m.t_us});
+        return;
+    }
+
+    case MessageType::DigitalOnce: {
+        WeftMsgDigitalOnce m;
+        if (!readPayload(payload, len, m))
+            break;
+        if (match(seq, MessageType::ReadDigitalOnce))
+            finish(seq, handler, DigitalValue{.pin = m.pin, .level = m.level != 0, .tDevUs = m.t_us});
+        return;
+    }
+
+    default:
+        break;
+    }
+
+    // payload too short, or a message type we do not know
+    stats.malformedMessages++;
+}
+
+Session::Session(SessionOptions options)
+    : d(std::make_unique<Private>(std::move(options)))
+{
+}
+
+Session::~Session() = default;
+
+void Session::reset()
+{
+    weft_decoder_init(&d->dec);
+    d->out.clear();
+    d->outOff = 0;
+    d->pending.fill(PendingRequest{});
+    d->lastSeq = 0;
+    d->inFlight = 0;
+    d->clock.reset();
+    d->board.reset();
+    d->stats = SessionStats{};
+    d->adcTiming.reset();
+    d->adcMask = 0;
+}
+
+Result<RequestId> Session::send(const Command &command, uint64_t tag)
+{
+    const auto req = encode(command);
+    PendingRequest extra;
+    if (const auto *adc = std::get_if<SetAdc>(&command)) {
+        extra.adcTiming = adcTimingFor(adc->periodNs, static_cast<unsigned>(std::popcount(adc->channelMask)));
+        extra.adcMask = adc->channelMask;
+    }
+    return d->queue(req, tag, std::move(extra));
+}
+
+Result<RequestId> Session::sendPing()
+{
+    EncodedRequest req;
+    req.type = MessageType::Ping;
+    req.set(WeftMsgPing{static_cast<uint64_t>(d->opts.hostClock())});
+    return d->queue(req, 0);
+}
+
+void Session::cancel(RequestId id)
+{
+    d->release(static_cast<uint8_t>(id));
+}
+
+std::span<const std::byte> Session::pendingOutput() const
+{
+    return std::span(d->out).subspan(d->outOff);
+}
+
+void Session::consumeOutput(size_t count)
+{
+    d->outOff += std::min(count, d->pendingBytes());
+    if (d->outOff == d->out.size()) {
+        d->out.clear();
+        d->outOff = 0;
+    }
+}
+
+bool Session::hasPendingOutput() const
+{
+    return d->pendingBytes() > 0;
+}
+
+void Session::receive(std::span<const std::byte> data, SessionHandler &handler, std::optional<int64_t> rxHostUs)
+{
+    const int64_t rxTime = rxHostUs.has_value() ? *rxHostUs : d->opts.hostClock();
+    for (const auto b : data) {
+        if (weft_decoder_push(&d->dec, static_cast<uint8_t>(b)))
+            d->dispatch(handler, rxTime);
+    }
+    d->stats.crcErrors = d->dec.crc_errors;
+    d->stats.framingErrors = d->dec.framing_errors;
+}
+
+void Session::expireRequests(std::chrono::microseconds maxAge, SessionHandler &handler)
+{
+    const int64_t now = d->opts.hostClock();
+    for (size_t i = 0; i < d->pending.size(); i++) {
+        const auto &req = d->pending[i];
+        if (!req.active || now - req.sentUs <= maxAge.count())
+            continue;
+        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::microseconds(now - req.sentUs));
+        d->finish(
+            static_cast<uint8_t>(i),
+            handler,
+            std::unexpected(makeError(
+                ErrorKind::Timeout,
+                std::format("No reply to {} after {} ms", toString(req.type), age.count()))));
+    }
+}
+
+size_t Session::requestsInFlight() const
+{
+    return d->inFlight;
+}
+
+int64_t Session::hostNowUs() const
+{
+    return d->opts.hostClock();
+}
+
+const ClockFilter &Session::clockFilter() const
+{
+    return d->clock;
+}
+
+std::optional<int64_t> Session::deviceToHostUs(uint64_t tDevUs) const
+{
+    if (!d->clock.hasEstimate())
+        return std::nullopt;
+    return static_cast<int64_t>(tDevUs) - d->clock.offsetUs();
+}
+
+std::optional<uint64_t> Session::hostToDeviceUs(int64_t hostUs) const
+{
+    if (!d->clock.hasEstimate())
+        return std::nullopt;
+    const int64_t dev = hostUs + d->clock.offsetUs();
+    if (dev < 0)
+        return std::nullopt;
+    return static_cast<uint64_t>(dev);
+}
+
+const std::optional<BoardInfo> &Session::boardInfo() const
+{
+    return d->board;
+}
+
+const SessionStats &Session::stats() const
+{
+    return d->stats;
+}
+
+} // namespace weft

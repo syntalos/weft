@@ -1,4 +1,4 @@
-# Weft: firmware for Raspberry Pi Pico boards.
+# Weft: firmware for Raspberry Pi Pico boards and the host library libweft.
 #
 # A default build makes everything. CMake uses one toolchain per build tree, so the firmware,
 # which needs the ARM cross-compiler, is built as a separate project for each board in
@@ -44,6 +44,7 @@ if(SANITIZE)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
+add_subdirectory(lib)
 if(TESTS)
     enable_testing()
     add_subdirectory(tests)

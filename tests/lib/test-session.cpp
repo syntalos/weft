@@ -1,0 +1,418 @@
+/*
+ * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ */
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <cstring>
+
+#include "fakeboard.h"
+#include "weft-adc.h"
+
+using Catch::Matchers::ContainsSubstring;
+using namespace std::chrono_literals;
+
+namespace
+{
+
+struct Fixture {
+    FakeClock clock;
+    FakeBoard board{clock};
+    weft::Session session{weft::SessionOptions{.hostClock = clock.hostClock()}};
+    RecordingHandler handler;
+
+    void roundTrip()
+    {
+        exchange(session, board, handler);
+    }
+
+    /// pass the board's output to the session, without sending anything to the board
+    void deliver()
+    {
+        const auto data = board.takeOutput();
+        session.receive(data, handler);
+    }
+};
+
+} // namespace
+
+TEST_CASE_METHOD(Fixture, "Requests are framed and their replies matched")
+{
+    const auto id = session.send(weft::WriteDigital{.pin = 12, .level = true, .execAtUs = 777}, 42);
+    REQUIRE(id.has_value());
+    CHECK(session.hasPendingOutput());
+    CHECK(session.requestsInFlight() == 1);
+
+    roundTrip();
+
+    REQUIRE(board.requests.size() == 1);
+    const auto &req = board.requests[0];
+    CHECK(req.type == WEFT_MSG_WRITE_DIGITAL);
+    CHECK(req.seq == static_cast<uint8_t>(*id));
+    WeftMsgWriteDigital m{};
+    REQUIRE(req.payload.size() == sizeof(m));
+    std::memcpy(&m, req.payload.data(), sizeof(m));
+    CHECK(m.pin == 12);
+    CHECK(m.level == 1);
+    CHECK(m.exec_at_us == 777);
+
+    REQUIRE(handler.replies.size() == 1);
+    const auto &reply = handler.replies[0];
+    CHECK(reply.id == *id);
+    CHECK(reply.tag == 42);
+    CHECK(reply.request == weft::MessageType::WriteDigital);
+    REQUIRE(reply.result.has_value());
+    CHECK(std::holds_alternative<weft::Ack>(*reply.result));
+    CHECK(session.requestsInFlight() == 0);
+    CHECK_FALSE(session.hasPendingOutput());
+}
+
+TEST_CASE_METHOD(Fixture, "Pin modes are encoded as the firmware expects")
+{
+    REQUIRE(session.send(
+        weft::SetPinMode{
+            .pin = 8,
+            .mode = weft::PinMode::DigitalInPullUp,
+            .edges = weft::Edges::Rising,
+            .reportInitial = true,
+            .debounceUs = 2000,
+            .pwmFreqHz = 99}));
+    REQUIRE(session.send(weft::SetPinMode{.pin = 12, .mode = weft::PinMode::Pwm, .debounceUs = 5, .pwmFreqHz = 20000}));
+    roundTrip();
+
+    const auto reqs = board.requestsOfType(WEFT_MSG_SET_PIN_MODE);
+    REQUIRE(reqs.size() == 2);
+    WeftMsgSetPinMode in{}, pwm{};
+    std::memcpy(&in, reqs[0].payload.data(), sizeof(in));
+    std::memcpy(&pwm, reqs[1].payload.data(), sizeof(pwm));
+    CHECK(in.mode == WEFT_PIN_DIN_PULLUP);
+    CHECK(in.flags == (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_INITIAL));
+    CHECK(in.param == 2000);
+    CHECK(pwm.mode == WEFT_PIN_PWM);
+    CHECK(pwm.flags == 0);
+    CHECK(pwm.param == 20000);
+}
+
+TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason")
+{
+    REQUIRE(session.send(weft::SetPinMode{.pin = 23, .mode = weft::PinMode::DigitalOut}, 23));
+    roundTrip();
+
+    REQUIRE(handler.replies.size() == 1);
+    const auto &reply = handler.replies[0];
+    CHECK(reply.tag == 23);
+    REQUIRE_FALSE(reply.result.has_value());
+    CHECK(reply.result.error().kind == weft::ErrorKind::Rejected);
+    CHECK(reply.result.error().deviceError == weft::DeviceError::BadPin);
+    CHECK_THAT(reply.result.error().message, ContainsSubstring("SET_PIN_MODE rejected"));
+}
+
+TEST_CASE_METHOD(Fixture, "Read requests return values")
+{
+    board.levels[8] = true;
+    REQUIRE(session.send(weft::ReadDigital{.pin = 8}, 1));
+    REQUIRE(session.send(weft::ReadAnalog{.channel = 4}, 2));
+    roundTrip();
+
+    REQUIRE(handler.replies.size() == 2);
+    const auto *digital = std::get_if<weft::DigitalValue>(&*handler.replies[0].result);
+    REQUIRE(digital != nullptr);
+    CHECK(digital->pin == 8);
+    CHECK(digital->level);
+    CHECK(digital->tDevUs == board.deviceNowUs());
+
+    const auto *analog = std::get_if<weft::AnalogValue>(&*handler.replies[1].result);
+    REQUIRE(analog != nullptr);
+    CHECK(analog->channel == 4);
+    CHECK(analog->value == 1234);
+}
+
+TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
+{
+    CHECK_FALSE(session.boardInfo().has_value());
+    REQUIRE(session.send(weft::Identify{}));
+    roundTrip();
+
+    REQUIRE(session.boardInfo().has_value());
+    const auto &info = *session.boardInfo();
+    CHECK(info.chip == weft::Chip::RP2350A);
+    CHECK(info.boardName == "pico2");
+    CHECK(info.serialNumber() == "E6613852832A9C2B");
+    CHECK(info.gpioCount == 30);
+    CHECK(info.adcExtChannelMask == 0x7);
+    CHECK(info.isReserved(29));
+    CHECK(std::holds_alternative<weft::BoardInfo>(*handler.replies.at(0).result));
+}
+
+TEST_CASE_METHOD(Fixture, "Stream data reaches the handler")
+{
+    board.emitDigitalEvent(3, true, 1000, WEFT_EVF_SNAPSHOT);
+    board.emitDigitalEvent(3, false, 2000, WEFT_EVF_OVERFLOW_BEFORE);
+    board.emitOverflow(5);
+    board.emitLog(WEFT_LOG_WARNING, "watch out");
+    board.emitLog(42, "from the future");
+    deliver();
+
+    REQUIRE(handler.events.size() == 2);
+    CHECK(handler.events[0].pin == 3);
+    CHECK(handler.events[0].level);
+    CHECK(handler.events[0].snapshot);
+    CHECK_FALSE(handler.events[0].lostBefore);
+    CHECK(handler.events[1].tDevUs == 2000);
+    CHECK(handler.events[1].lostBefore);
+
+    CHECK(handler.overflows == std::vector<uint32_t>{5});
+    REQUIRE(handler.logs.size() == 2);
+    CHECK(handler.logs[0] == std::pair{weft::LogLevel::Warning, std::string("watch out")});
+    CHECK(handler.logs[1].first == weft::LogLevel::Error);
+
+    const auto &stats = session.stats();
+    CHECK(stats.framesReceived == 5);
+    CHECK(stats.digitalEvents == 2);
+    CHECK(stats.lostDigitalEvents == 5);
+    CHECK(stats.malformedMessages == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
+{
+    // 3 channels at 3 kHz, the per-channel period is not a whole number of nanoseconds
+    const uint32_t requestedNs = 333333;
+    const auto timing = weft_adc_timing_for(requestedNs, 3);
+    REQUIRE(timing.valid);
+
+    const std::vector<uint16_t> samples = {1, 2, 3, 4, 5, 6};
+
+    SECTION("before SET_ADC, the reported period is used")
+    {
+        board.emitAdcBlock(0x7, timing.period_ns, 1000, samples, 2);
+        deliver();
+        REQUIRE(handler.blocks.size() == 1);
+        CHECK(handler.blocks[0].info.periodTicks == 0);
+        CHECK(handler.blocks[0].rowTimes[1] == 1000 + (timing.period_ns + 500) / 1000);
+    }
+
+    SECTION("after SET_ADC, the exact period is used")
+    {
+        REQUIRE(session.send(weft::SetAdc{.channelMask = 0x7, .periodNs = requestedNs}));
+        roundTrip();
+        REQUIRE(handler.replies.at(0).result.has_value());
+
+        const uint64_t tFirst = 123456789;
+        board.emitAdcBlock(0x7, timing.period_ns, tFirst, samples, 2);
+        deliver();
+        REQUIRE(handler.blocks.size() == 1);
+        const auto &b = handler.blocks[0];
+        CHECK(b.info.periodTicks == timing.period_ticks);
+        for (size_t r = 0; r < b.rows.size(); r++)
+            CHECK(b.rowTimes[r] == tFirst + weft_adc_row_offset_us(&timing, r));
+
+        // a RESET clears the ADC configuration
+        REQUIRE(session.send(weft::Reset{}));
+        roundTrip();
+        board.emitAdcBlock(0x7, timing.period_ns, tFirst, samples);
+        deliver();
+        CHECK(handler.blocks.at(1).info.periodTicks == 0);
+    }
+
+    const auto &b = handler.blocks.at(0);
+    CHECK(b.info.channelCount == 3);
+    CHECK(b.info.rowCount == 2);
+    CHECK(b.info.droppedBefore == 2);
+    CHECK(b.rows[0] == std::vector<uint16_t>{1, 2, 3});
+    CHECK(b.rows[1] == std::vector<uint16_t>{4, 5, 6});
+    CHECK(b.info.columnChannel(0) == 0);
+    CHECK(b.info.columnChannel(2) == 2);
+    CHECK(session.stats().droppedAdcBlocks == 2);
+}
+
+TEST_CASE_METHOD(Fixture, "Odd ADC block layouts are rejected")
+{
+    weft::AdcBlock block;
+    block.channelMask = 0x5;
+    CHECK(block.columnChannel(1) == 2);
+
+    board.emitAdcBlock(0x3, 1000000, 0, {1, 2, 3}); // not a whole number of rows
+    board.emitAdcBlock(0x0, 1000000, 0, {1, 2});    // no channels
+    deliver();
+    CHECK(handler.blocks.empty());
+    CHECK(session.stats().malformedMessages == 2);
+}
+
+TEST_CASE_METHOD(Fixture, "Broken and unknown frames are counted, not delivered")
+{
+    const uint8_t shortEvent[3] = {1, 1, 0};
+    board.emit(WEFT_MSG_DIGITAL_EVENT, 0, shortEvent, sizeof(shortEvent));
+    board.emit(0x7e, 0, nullptr, 0);
+    auto data = board.takeOutput();
+
+    // garbage first, then a frame with a corrupted CRC
+    const std::vector<std::byte> junk = {std::byte{'A'}, std::byte{'T'}, std::byte{'\r'}, std::byte{'\n'}};
+    session.receive(junk, handler);
+    session.receive(data, handler);
+    board.emitDigitalEvent(1, true, 10);
+    auto corrupt = board.takeOutput();
+    corrupt[corrupt.size() - 3] ^= std::byte{0x10};
+    session.receive(corrupt, handler);
+
+    CHECK(handler.events.empty());
+    CHECK(session.stats().malformedMessages == 2);
+    CHECK(session.stats().crcErrors + session.stats().framingErrors >= 1);
+
+    // the link recovers right away
+    board.emitDigitalEvent(1, true, 10);
+    deliver();
+    CHECK(handler.events.size() == 1);
+}
+
+TEST_CASE_METHOD(Fixture, "Frames split at any byte decode the same")
+{
+    board.emitDigitalEvent(7, true, 99);
+    board.emitAdcBlock(0x1, 1000000, 0, {10, 20, 30});
+    for (const auto b : board.takeOutput())
+        session.receive(std::span(&b, 1), handler);
+    CHECK(handler.events.size() == 1);
+    CHECK(handler.blocks.size() == 1);
+}
+
+TEST_CASE_METHOD(Fixture, "Replies nobody waits for are counted")
+{
+    const WeftMsgAck ack{WEFT_MSG_WRITE_DIGITAL};
+    board.emit(WEFT_MSG_ACK, 200, &ack, sizeof(ack));
+    deliver();
+    CHECK(session.stats().unmatchedReplies == 1);
+
+    // a cancelled request's reply is not delivered
+    const auto id = session.send(weft::WriteDigital{.pin = 1});
+    REQUIRE(id.has_value());
+    session.cancel(*id);
+    CHECK(session.requestsInFlight() == 0);
+    roundTrip();
+    CHECK(handler.replies.empty());
+    CHECK(session.stats().unmatchedReplies == 2);
+
+    // an ACK for a different request type does not complete the request
+    const auto id2 = session.send(weft::WriteDigital{.pin = 1});
+    REQUIRE(id2.has_value());
+    session.consumeOutput(session.pendingOutput().size());
+    const WeftMsgAck wrong{WEFT_MSG_WRITE_PWM};
+    board.emit(WEFT_MSG_ACK, static_cast<uint8_t>(*id2), &wrong, sizeof(wrong));
+    deliver();
+    CHECK(handler.replies.empty());
+    CHECK(session.requestsInFlight() == 1);
+}
+
+TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
+{
+    CHECK_FALSE(session.deviceToHostUs(0).has_value());
+    for (int i = 0; i < 10; i++) {
+        // 75 µs on the way to the board, 75 µs back
+        REQUIRE(session.sendPing());
+        clock.advance(75);
+        board.receive(session.pendingOutput());
+        session.consumeOutput(session.pendingOutput().size());
+        clock.advance(75);
+        deliver();
+        clock.advance(10000);
+    }
+    CHECK(handler.clockSamples.size() == 10);
+    REQUIRE(handler.pingExchanges.size() == 10);
+    // 150 µs on the wire, minus the 2 µs the board took to answer
+    CHECK(handler.pingExchanges[0] == std::pair<int64_t, bool>{148, true});
+    // PONGs are only reported via onPingExchange()
+    CHECK(handler.replies.empty());
+    CHECK(session.requestsInFlight() == 0);
+
+    // the board's clock runs 5 s ahead; one-way delays are symmetric here
+    const auto &filter = session.clockFilter();
+    REQUIRE(filter.hasEstimate());
+    CHECK(std::abs(filter.offsetUs() - 5'000'000) <= 2);
+    const auto host = session.deviceToHostUs(board.deviceNowUs());
+    REQUIRE(host.has_value());
+    CHECK(std::abs(*host - clock.now) <= 2);
+    CHECK(session.hostToDeviceUs(*host) == board.deviceNowUs());
+}
+
+TEST_CASE_METHOD(Fixture, "Unanswered requests time out")
+{
+    board.silent = true;
+    REQUIRE(session.send(weft::Identify{}, 9));
+    REQUIRE(session.sendPing());
+    roundTrip();
+    CHECK(session.requestsInFlight() == 2);
+
+    clock.advance(500'000);
+    session.expireRequests(1s, handler);
+    CHECK(handler.replies.empty());
+
+    clock.advance(600'000);
+    session.expireRequests(1s, handler);
+    REQUIRE(handler.replies.size() == 1); // the ping expires silently
+    CHECK(handler.replies[0].tag == 9);
+    CHECK(handler.replies[0].result.error().kind == weft::ErrorKind::Timeout);
+    CHECK_THAT(handler.replies[0].result.error().message, ContainsSubstring("IDENT_REQ"));
+    CHECK(session.requestsInFlight() == 0);
+}
+
+TEST_CASE("The output queue and requests in flight are limited")
+{
+    FakeClock clock;
+    weft::Session small(weft::SessionOptions{.hostClock = clock.hostClock(), .maxPendingOutput = 64});
+    int sent = 0;
+    while (small.send(weft::WriteDigital{.pin = 1}))
+        sent++;
+    CHECK(sent > 0);
+    CHECK(sent < 10);
+    const auto full = small.send(weft::WriteDigital{.pin = 1});
+    CHECK(full.error().kind == weft::ErrorKind::QueueFull);
+
+    weft::Session session(weft::SessionOptions{.hostClock = clock.hostClock()});
+    for (int i = 0; i < 256; i++)
+        REQUIRE(session.send(weft::WriteDigital{.pin = 1}));
+    const auto tooMany = session.send(weft::WriteDigital{.pin = 1});
+    CHECK(tooMany.error().kind == weft::ErrorKind::QueueFull);
+    CHECK(session.requestsInFlight() == 256);
+
+    // answering one frees a slot
+    FakeBoard board(clock);
+    RecordingHandler handler;
+    exchange(session, board, handler);
+    CHECK(handler.replies.size() == 256);
+    CHECK(session.send(weft::WriteDigital{.pin = 1}).has_value());
+}
+
+TEST_CASE_METHOD(Fixture, "Handlers may send requests from their callbacks")
+{
+    struct ChainHandler : RecordingHandler {
+        weft::Session *session{nullptr};
+
+        void onReply(const weft::Reply &reply) override
+        {
+            RecordingHandler::onReply(reply);
+            if (reply.tag == 1)
+                CHECK(session->send(weft::WriteDigital{.pin = 2}, 2).has_value());
+        }
+    } chain;
+    chain.session = &session;
+
+    REQUIRE(session.send(weft::WriteDigital{.pin = 1}, 1));
+    exchange(session, board, chain);
+    CHECK(session.hasPendingOutput());
+    exchange(session, board, chain);
+    REQUIRE(chain.replies.size() == 2);
+    CHECK(chain.replies[1].tag == 2);
+}
+
+TEST_CASE_METHOD(Fixture, "reset() forgets everything")
+{
+    REQUIRE(session.send(weft::Identify{}));
+    roundTrip();
+    REQUIRE(session.send(weft::WriteDigital{.pin = 1}));
+    session.reset();
+    CHECK_FALSE(session.hasPendingOutput());
+    CHECK(session.requestsInFlight() == 0);
+    CHECK_FALSE(session.boardInfo().has_value());
+    CHECK(session.stats().framesReceived == 0);
+}
