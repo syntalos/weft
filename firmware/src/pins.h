@@ -10,20 +10,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "hardware/platform_defs.h"
 #include "pico/types.h"
 
 #include "weft-protocol.h"
-
-typedef struct {
-    WeftPinMode mode;
-    WeftPinFlags flags;
-    uint8_t last_level;
-    uint32_t param; /* debounce µs (inputs) or PWM frequency (PWM) */
-    uint64_t last_edge_us;
-} WeftPinState;
-
-extern WeftPinState g_pins[NUM_BANK0_GPIOS];
 
 void weft_pins_init(void);
 
@@ -33,28 +22,45 @@ uint64_t weft_pins_reserved_mask(void);
 /** True if the pin exists and is not reserved. */
 bool weft_pins_valid(uint pin);
 
-/** True if the given mode is a digital input mode. */
-bool weft_pins_mode_is_input(WeftPinMode mode);
+/** The mode of a pin, WEFT_PIN_UNUSED for invalid pins. */
+WeftPinMode weft_pins_get_mode(uint pin);
 
-/** Configure a pin; releases any previous configuration first. */
+static inline bool weft_pins_mode_is_input(WeftPinMode mode)
+{
+    return mode == WEFT_PIN_DIN || mode == WEFT_PIN_DIN_PULLUP || mode == WEFT_PIN_DIN_PULLDOWN;
+}
+
+/**
+ * Configure a pin, releasing its previous configuration. The @p flags and @p param have the same
+ * meaning as in WeftMsgSetPinMode. On error, the pin is left unchanged.
+ */
 WeftError weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t param);
+
+/** Switch the pins of all given ADC channels to analog input. */
+WeftError weft_pins_claim_adc(uint16_t channel_mask);
 
 /** Return all pins to their unused (hi-Z) state. */
 void weft_pins_reset_all(void);
 
-/** Enable/disable transmission of digital edge events (the ISR keeps tracking levels). */
+/**
+ * Enable or disable queueing of digital edge events. Inputs keep tracking their level
+ * either way. Disabling discards all queued events and the overflow count.
+ */
 void weft_pins_set_reporting(bool enabled);
 
 /** Queue a level snapshot for every input with WEFT_PINF_REPORT_INITIAL. Reporting must be enabled. */
 void weft_pins_emit_initial_snapshots(void);
 
-/** Pop the oldest captured edge event; false if none is pending. */
-bool weft_pins_pop_event(WeftMsgDigitalEvent *ev);
+/** Get the oldest queued event without removing it, returns false if the queue is empty. */
+bool weft_pins_peek_event(WeftMsgDigitalEvent *ev);
 
-/** Return and reset the number of events lost due to ring overflow. */
+/** Remove the oldest queued event, after weft_pins_peek_event() returned it. */
+void weft_pins_consume_event(void);
+
+/** Return and reset the number of events lost because the queue was full. */
 uint32_t weft_pins_take_overflow(void);
 
-/** Fill a snapshot event with the current level of an input/output pin. */
-WeftError weft_pins_snapshot(uint pin, WeftMsgDigitalEvent *ev);
+/** Read the current level of a digital input or output, and the device time of the read. */
+WeftError weft_pins_read_digital(uint pin, uint8_t *level, uint64_t *t_us);
 
 #endif /* WEFT_PINS_H */

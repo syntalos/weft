@@ -10,31 +10,36 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "pico/types.h"
+
 #include "weft-protocol.h"
 
 void weft_adc_stream_init(void);
 
-/** Mask of ADC channels that are connected to external pins. */
+/** Mask of the ADC channels on host-configurable pins, the others are internal (temperature sensor, VSYS). */
 uint16_t weft_adc_ext_channel_mask(void);
 
 /**
  * Configure the continuous acquisition: channel set, per-channel period and block size.
  * Rejected while running. block_samples == 0 selects a block of about 10 ms of data.
+ * The pins of the channels are not touched, see weft_pins_claim_adc().
  */
 WeftError weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples);
 
 bool weft_adc_stream_configured(void);
-bool weft_adc_stream_running(void);
 
 WeftError weft_adc_stream_start(void);
 void weft_adc_stream_stop(void);
 
+/** True while the running acquisition samples GPIO @p pin. */
+bool weft_adc_stream_uses_pin(uint pin);
+
 /**
- * Get the oldest completed block. Returns false if none is ready. After transmitting,
- * call weft_adc_stream_release_block() to hand the buffer back to the acquisition.
+ * Copy the next completed block as ADC_BLOCK payload (header and samples) into @p payload,
+ * which must hold WEFT_MAX_PAYLOAD bytes.
+ * @return the payload length, or 0 if no block is ready.
  */
-bool weft_adc_stream_take_block(WeftMsgAdcBlockHdr *hdr, const uint16_t **samples);
-void weft_adc_stream_release_block(void);
+uint16_t weft_adc_stream_take_block(uint8_t *payload);
 
 /**
  * Convert @p channel once and store the value and its device time in @p value and @p t_us.

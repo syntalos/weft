@@ -87,12 +87,16 @@ wf_resetd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
         return false;
 
     if (request->bRequest == RESET_REQUEST_BOOTSEL) {
+        /* wValue (as sent by picotool): bits 0-1 are the bootrom's interface disable mask,
+         * bit 8 says an activity LED is given, bits 9-15 are its GPIO and bit 7 is set if
+         * it is active-low */
         int gpio = -1;
         bool active_low = false;
-        if (request->wValue & 0x100)
+        if (request->wValue & (1u << 8)) {
             gpio = request->wValue >> 9u;
-        active_low = (request->wValue & 0x200) != 0;
-        rom_reset_usb_boot_extra(gpio, request->wValue & 0x7f, active_low);
+            active_low = (request->wValue & (1u << 7)) != 0;
+        }
+        rom_reset_usb_boot_extra(gpio, request->wValue & 0x3u, active_low);
     }
     if (request->bRequest == RESET_REQUEST_FLASH) {
         watchdog_reboot(0, 0, 100);

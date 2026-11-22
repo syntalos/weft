@@ -6,19 +6,22 @@
  * Continuous ADC acquisition into channel-interleaved blocks.
  *
  * Two acquisition paths share the same block format:
- *  - DMA mode (fast rates): the ADC runs free in round-robin mode, paced by its
- * own divider (48 MHz USB clock), and DMA fills two ping-pong block buffers.
- *  - Timer mode (slow rates, below the ADC divider's range): a hardware alarm
- * samples all channels once per row. Sample rows are timestamped as t_first +
- * row_index * period.
+ *  - DMA mode (fast rates): the ADC runs free in round-robin mode, paced by its own
+ *    divider (48 MHz USB clock), and DMA fills two ping-pong block buffers.
+ *  - Timer mode (slow rates, below the ADC divider's range): a hardware alarm samples
+ *    all channels once per row.
+ *
+ * Sample rows are timestamped as t0 + row_index * period, computed exactly from the
+ * hardware's period (see weft-adc.h), so timestamps do not drift on long recordings.
+ *
+ * While the main loop sends one buffer, the hardware fills the other one. When a buffer
+ * completes before the main loop took the previous one, that previous block is dropped,
+ * since the hardware is overwriting it from then on.
  */
 
 #include "adc-stream.h"
 
-#include <math.h>
 #include <string.h>
-
-#include "weft-adc.h"
 
 #include "hardware/adc.h"
 #include "hardware/dma.h"
@@ -28,86 +31,52 @@
 #include "hardware/timer.h"
 #include "pico/time.h"
 
-#define WEFT_ADC_CLOCK_HZ_F ((double)WEFT_ADC_CLOCK_HZ)
+#include "pins.h"
+#include "weft-adc.h"
+
 #define WEFT_ADC_TEMP_CHANNEL (NUM_ADC_CHANNELS - 1)
 #define WEFT_BLOCK_TARGET_US 10000 /* auto block size: ~10 ms of data */
+#define WEFT_DMA_MIN_BLOCK_ROWS 8  /* keeps the DMA interrupt rate sane at very high rates */
 
-typedef struct {
-    volatile bool ready;
-    uint32_t block_idx;
-} WeftBlockState;
-
-static uint16_t g_buf[2][WEFT_ADC_MAX_BLOCK_SAMPLES];
-static WeftBlockState g_blocks[2];
-
+/* configuration */
 static bool g_configured = false;
-static volatile bool g_running = false;
-static bool g_use_dma = false;
-
+static WeftAdcTiming g_timing;
 static uint16_t g_mask = 0;
 static uint8_t g_channels[NUM_ADC_CHANNELS]; /* ascending channel numbers in the mask */
 static uint8_t g_nchan = 0;
 static uint16_t g_block_samples = 0;
 static uint16_t g_rows_per_block = 0;
-static double g_period_ns_actual = 0;  /* per channel */
-static uint32_t g_div_reg = 0;         /* ADC divider register value (DMA mode) */
-static uint32_t g_period_us_timer = 0; /* per row (timer mode) */
 
-static volatile uint64_t g_t0_us = 0; /* time of the first sample row */
+/* acquisition state, shared with the DMA / timer interrupt */
+static volatile bool g_running = false;
+static uint16_t g_buf[2][WEFT_ADC_MAX_BLOCK_SAMPLES];
+static volatile bool g_ready[2];         /* buffer holds a complete, untaken block */
+static volatile uint32_t g_block_idx[2]; /* index of the block in each buffer */
 static volatile uint32_t g_next_block_idx = 0;
-static volatile uint16_t g_dropped = 0;
+static volatile uint16_t g_dropped = 0; /* blocks dropped since the last one taken */
+static uint64_t g_t0_us = 0;            /* device time of row 0 */
 
 static int g_dma_ch[2] = {-1, -1};
-static alarm_id_t g_timer_alarm = -1;
-static uint8_t g_timer_buf = 0;
+static alarm_id_t g_timer_alarm = 0;
+static uint g_timer_buf = 0;
 static uint16_t g_timer_pos = 0;
 
-static volatile uint16_t g_last_value[NUM_ADC_CHANNELS];
-static volatile uint64_t g_last_value_t[NUM_ADC_CHANNELS];
+/* most recent streamed value per channel, for single reads while streaming */
+static uint16_t g_last_value[NUM_ADC_CHANNELS];
+static uint64_t g_last_value_t = 0; /* 0 = no block taken yet */
 
-static inline uint8_t
-wf_popcount16(uint16_t v)
+/* mark buffer @i complete, the hardware refills the other one from now on (IRQ context) */
+static void
+wf_block_complete(uint i)
 {
-    return (uint8_t)__builtin_popcount(v);
-}
-
-void
-weft_adc_stream_init(void)
-{
-    adc_init();
-    memset(g_blocks, 0, sizeof(g_blocks));
-    g_dma_ch[0] = dma_claim_unused_channel(true);
-    g_dma_ch[1] = dma_claim_unused_channel(true);
-}
-
-uint16_t
-weft_adc_ext_channel_mask(void)
-{
-    return (uint16_t)((1u << WEFT_ADC_TEMP_CHANNEL) - 1u);
-}
-
-bool
-weft_adc_stream_configured(void)
-{
-    return g_configured;
-}
-
-bool
-weft_adc_stream_running(void)
-{
-    return g_running;
-}
-
-/* mark the block in buffer i as complete; called from IRQ context */
-static inline void
-wf_block_complete(uint8_t i)
-{
-    if (g_blocks[i].ready)
-        g_dropped++; /* main loop did not send this buffer in time; overwrite it
-                      */
-    g_blocks[i].block_idx = g_next_block_idx++;
+    const uint other = i ^ 1u;
+    if (g_ready[other]) {
+        g_ready[other] = false;
+        g_dropped++;
+    }
+    g_block_idx[i] = g_next_block_idx++;
     __dmb();
-    g_blocks[i].ready = true;
+    g_ready[i] = true;
 }
 
 /*
@@ -117,7 +86,7 @@ wf_block_complete(uint8_t i)
 static void
 wf_dma_irq_handler(void)
 {
-    for (uint8_t i = 0; i < 2; i++) {
+    for (uint i = 0; i < 2; i++) {
         const int ch = g_dma_ch[i];
         if (!dma_channel_get_irq0_status(ch))
             continue;
@@ -126,8 +95,7 @@ wf_dma_irq_handler(void)
             continue;
 
         wf_block_complete(i);
-        /* re-arm for the block after next; the chain from the other channel
-         * triggers it */
+        /* re-arm for the block after next, the other channel triggers ch via chain_to */
         dma_channel_set_write_addr(ch, g_buf[i], false);
         dma_channel_set_trans_count(ch, g_block_samples, false);
     }
@@ -136,7 +104,7 @@ wf_dma_irq_handler(void)
 static void
 wf_dma_mode_start(void)
 {
-    for (uint8_t i = 0; i < 2; i++) {
+    for (uint i = 0; i < 2; i++) {
         dma_channel_config cfg = dma_channel_get_default_config(g_dma_ch[i]);
         channel_config_set_transfer_data_size(&cfg, DMA_SIZE_16);
         channel_config_set_read_increment(&cfg, false);
@@ -146,22 +114,22 @@ wf_dma_mode_start(void)
         dma_channel_configure(g_dma_ch[i], &cfg, g_buf[i], &adc_hw->fifo, g_block_samples, false);
         dma_channel_set_irq0_enabled(g_dma_ch[i], true);
     }
-    irq_set_exclusive_handler(DMA_IRQ_0, wf_dma_irq_handler);
     irq_set_enabled(DMA_IRQ_0, true);
 
     adc_run(false);
     adc_fifo_drain();
     adc_set_round_robin(g_mask);
-    adc_select_input(g_channels[0]); /* round robin starts at the selected
-                                        input: keeps block alignment */
-    adc_hw->div = g_div_reg;
+    /* round robin starts at the selected input, which keeps the blocks channel-aligned */
+    adc_select_input(g_channels[0]);
+    adc_hw->div = g_timing.div_reg;
     adc_fifo_setup(true, true, 1, false, false);
 
     dma_channel_start(g_dma_ch[0]);
     const uint64_t start = time_us_64();
     adc_run(true);
     /* the first conversion completes one divider period after start */
-    g_t0_us = start + (uint64_t)((double)(g_div_reg + 256u) / 256.0 / WEFT_ADC_CLOCK_HZ_F * 1e6);
+    const uint32_t conv_ticks = g_timing.div_reg + 256u;
+    g_t0_us = start + (conv_ticks + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US;
 }
 
 static void
@@ -169,13 +137,11 @@ wf_dma_mode_stop(void)
 {
     adc_run(false);
     irq_set_enabled(DMA_IRQ_0, false);
-    dma_channel_abort(g_dma_ch[0]);
-    dma_channel_abort(g_dma_ch[1]);
-    dma_channel_acknowledge_irq0(g_dma_ch[0]);
-    dma_channel_acknowledge_irq0(g_dma_ch[1]);
-    dma_channel_set_irq0_enabled(g_dma_ch[0], false);
-    dma_channel_set_irq0_enabled(g_dma_ch[1], false);
-    irq_remove_handler(DMA_IRQ_0, wf_dma_irq_handler);
+    for (uint i = 0; i < 2; i++) {
+        dma_channel_abort(g_dma_ch[i]);
+        dma_channel_acknowledge_irq0(g_dma_ch[i]);
+        dma_channel_set_irq0_enabled(g_dma_ch[i], false);
+    }
     adc_fifo_setup(false, false, 0, false, false);
     adc_fifo_drain();
     adc_set_round_robin(0);
@@ -193,53 +159,77 @@ wf_timer_sample_cb(alarm_id_t id, void *user_data)
     if (!g_running)
         return 0;
 
-    if (g_t0_us == 0)
-        g_t0_us = time_us_64();
-
     uint16_t *buf = g_buf[g_timer_buf];
-    for (uint8_t c = 0; c < g_nchan; c++) {
+    for (uint c = 0; c < g_nchan; c++) {
         adc_select_input(g_channels[c]);
-        const uint16_t v = adc_read();
-        buf[g_timer_pos++] = v;
-        g_last_value[g_channels[c]] = v;
+        buf[g_timer_pos++] = adc_read();
     }
-    const uint64_t now = time_us_64();
-    for (uint8_t c = 0; c < g_nchan; c++)
-        g_last_value_t[g_channels[c]] = now;
-
     if (g_timer_pos >= g_block_samples) {
         wf_block_complete(g_timer_buf);
-        g_timer_buf ^= 1;
+        g_timer_buf ^= 1u;
         g_timer_pos = 0;
     }
-    /* negative: reschedule relative to the previous scheduled time (no drift)
-     */
-    return -(int64_t)g_period_us_timer;
+
+    /* negative: reschedule relative to the previous scheduled time, so the period does not drift */
+    return -(int64_t)g_timing.period_us;
 }
 
-static void
+static WeftError
 wf_timer_mode_start(void)
 {
     g_timer_buf = 0;
     g_timer_pos = 0;
-    g_t0_us = 0;
     adc_run(false);
     adc_set_round_robin(0);
-    g_timer_alarm = add_alarm_in_us(g_period_us_timer, wf_timer_sample_cb, NULL, true);
+
+    g_t0_us = time_us_64() + g_timing.period_us;
+    g_timer_alarm = add_alarm_at(from_us_since_boot(g_t0_us), wf_timer_sample_cb, NULL, true);
+    return g_timer_alarm > 0 ? WEFT_ERROR_NONE : WEFT_ERROR_NO_ALARM_SLOT;
 }
 
 static void
 wf_timer_mode_stop(void)
 {
-    if (g_timer_alarm >= 0) {
+    if (g_timer_alarm > 0)
         cancel_alarm(g_timer_alarm);
-        g_timer_alarm = -1;
-    }
+    g_timer_alarm = 0;
 }
 
 /*
  * Public API
  */
+
+void
+weft_adc_stream_init(void)
+{
+    adc_init();
+    g_dma_ch[0] = dma_claim_unused_channel(true);
+    g_dma_ch[1] = dma_claim_unused_channel(true);
+    irq_set_exclusive_handler(DMA_IRQ_0, wf_dma_irq_handler);
+}
+
+uint16_t
+weft_adc_ext_channel_mask(void)
+{
+    /* all channels except the temperature sensor are wired to GPIOs, but the board may use
+     * some of those pins itself (e.g. GPIO 29 senses VSYS on the Pico boards) */
+    const uint16_t gpio_channels = (uint16_t)((1u << WEFT_ADC_TEMP_CHANNEL) - 1u);
+    return gpio_channels & (uint16_t)~(weft_pins_reserved_mask() >> ADC_BASE_PIN);
+}
+
+bool
+weft_adc_stream_configured(void)
+{
+    return g_configured;
+}
+
+bool
+weft_adc_stream_uses_pin(uint pin)
+{
+    if (!g_running || pin < ADC_BASE_PIN || pin >= ADC_BASE_PIN + WEFT_ADC_TEMP_CHANNEL)
+        return false;
+    return (g_mask & (1u << (pin - ADC_BASE_PIN))) != 0;
+}
 
 WeftError
 weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples)
@@ -248,52 +238,32 @@ weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t bl
         return WEFT_ERROR_BUSY;
     if (channel_mask == 0 || (channel_mask & ~weft_adc_ext_channel_mask()) != 0)
         return WEFT_ERROR_PIN_NOT_ADC;
-    if (period_ns == 0)
-        return WEFT_ERROR_BAD_RATE;
 
-    const uint8_t nchan = wf_popcount16(channel_mask);
+    const uint nchan = (uint)__builtin_popcount(channel_mask);
     const WeftAdcTiming timing = weft_adc_timing_for(period_ns, nchan);
     if (!timing.valid)
         return WEFT_ERROR_BAD_RATE;
-    const bool use_dma = timing.use_dma;
-    const double period_ns_actual = (double)timing.period_ns;
-    const uint32_t div_reg = timing.div_reg;
-    const uint32_t period_us_timer = timing.period_us;
 
-    /* pick a block size: multiple of the channel count, bounded by the frame
-     * capacity */
-    const uint16_t max_samples = (uint16_t)((WEFT_ADC_MAX_BLOCK_SAMPLES / nchan) * nchan);
-    if (block_samples == 0) {
-        double rows = (double)WEFT_BLOCK_TARGET_US * 1000.0 / period_ns_actual;
-        if (rows < 1)
-            rows = 1;
-        block_samples = (uint16_t)(rows * nchan);
-    }
-    block_samples = (uint16_t)((block_samples / nchan) * nchan);
-    if (block_samples < nchan)
-        block_samples = nchan;
-    if (block_samples > max_samples)
-        block_samples = max_samples;
-    /* keep the DMA IRQ rate sane at very high rates */
-    if (use_dma && block_samples < 8 * nchan && (8u * nchan) <= max_samples)
-        block_samples = (uint16_t)(8 * nchan);
+    /* rows per block: as requested (or ~WEFT_BLOCK_TARGET_US of data), bounded by the frame size */
+    uint32_t rows = block_samples / nchan;
+    if (block_samples == 0)
+        rows = WEFT_BLOCK_TARGET_US * 1000u / timing.period_ns;
+    if (timing.use_dma && rows < WEFT_DMA_MIN_BLOCK_ROWS)
+        rows = WEFT_DMA_MIN_BLOCK_ROWS;
+    if (rows > WEFT_ADC_MAX_BLOCK_SAMPLES / nchan)
+        rows = WEFT_ADC_MAX_BLOCK_SAMPLES / nchan;
+    if (rows < 1)
+        rows = 1;
 
+    g_timing = timing;
     g_mask = channel_mask;
     g_nchan = 0;
-    for (uint8_t c = 0; c < NUM_ADC_CHANNELS; c++) {
+    for (uint c = 0; c < NUM_ADC_CHANNELS; c++) {
         if (channel_mask & (1u << c))
-            g_channels[g_nchan++] = c;
+            g_channels[g_nchan++] = (uint8_t)c;
     }
-    g_block_samples = block_samples;
-    g_rows_per_block = (uint16_t)(block_samples / nchan);
-    g_period_ns_actual = period_ns_actual;
-    g_div_reg = div_reg;
-    g_period_us_timer = period_us_timer;
-    g_use_dma = use_dma;
-
-    for (uint8_t i = 0; i < g_nchan; i++)
-        adc_gpio_init(ADC_BASE_PIN + g_channels[i]);
-
+    g_rows_per_block = (uint16_t)rows;
+    g_block_samples = (uint16_t)(rows * nchan);
     g_configured = true;
     return WEFT_ERROR_NONE;
 }
@@ -306,17 +276,21 @@ weft_adc_stream_start(void)
     if (g_running)
         return WEFT_ERROR_NONE;
 
-    g_blocks[0].ready = false;
-    g_blocks[1].ready = false;
+    g_ready[0] = g_ready[1] = false;
     g_next_block_idx = 0;
     g_dropped = 0;
+    g_last_value_t = 0;
     g_running = true;
 
-    if (g_use_dma)
+    if (g_timing.use_dma) {
         wf_dma_mode_start();
-    else
-        wf_timer_mode_start();
-    return WEFT_ERROR_NONE;
+        return WEFT_ERROR_NONE;
+    }
+
+    const WeftError err = wf_timer_mode_start();
+    if (err != WEFT_ERROR_NONE)
+        g_running = false;
+    return err;
 }
 
 void
@@ -325,12 +299,11 @@ weft_adc_stream_stop(void)
     if (!g_running)
         return;
     g_running = false;
-    if (g_use_dma)
+    if (g_timing.use_dma)
         wf_dma_mode_stop();
     else
         wf_timer_mode_stop();
-    g_blocks[0].ready = false;
-    g_blocks[1].ready = false;
+    g_ready[0] = g_ready[1] = false;
 }
 
 void
@@ -342,65 +315,61 @@ weft_adc_stream_reset(void)
     g_nchan = 0;
 }
 
-static int g_taken = -1;
-
-bool
-weft_adc_stream_take_block(WeftMsgAdcBlockHdr *hdr, const uint16_t **samples)
+/* true while the hardware writes into buffer @i */
+static bool
+wf_buffer_filling(uint i)
 {
-    if (!g_running || g_taken >= 0)
-        return false;
-
-    int pick = -1;
-    const uint32_t irq_state = save_and_disable_interrupts();
-    const bool r0 = g_blocks[0].ready, r1 = g_blocks[1].ready;
-    if (r0 && r1)
-        pick = (g_blocks[0].block_idx < g_blocks[1].block_idx) ? 0 : 1;
-    else if (r0)
-        pick = 0;
-    else if (r1)
-        pick = 1;
-    if (pick < 0) {
-        restore_interrupts(irq_state);
-        return false;
-    }
-    const uint32_t block_idx = g_blocks[pick].block_idx;
-    const uint16_t dropped = g_dropped;
-    g_dropped = 0;
-    const uint64_t t0 = g_t0_us;
-    restore_interrupts(irq_state);
-
-    hdr->channel_mask = g_mask;
-    hdr->sample_count = g_block_samples;
-    hdr->period_ns = (uint32_t)lround(g_period_ns_actual);
-    hdr->dropped_blocks = dropped;
-    hdr->_pad = 0;
-    const double row0 = (double)block_idx * (double)g_rows_per_block;
-    hdr->t_first_us = t0 + (uint64_t)llround(row0 * g_period_ns_actual / 1000.0);
-
-    if (g_use_dma) {
-        /* remember the most recent value per channel for single reads */
-        const uint16_t *b = g_buf[pick];
-        const uint32_t last_row = (uint32_t)(g_block_samples - g_nchan);
-        const uint64_t t_last =
-            hdr->t_first_us + (uint64_t)llround((double)(g_rows_per_block - 1) * g_period_ns_actual / 1000.0);
-        for (uint8_t c = 0; c < g_nchan; c++) {
-            g_last_value[g_channels[c]] = b[last_row + c];
-            g_last_value_t[g_channels[c]] = t_last;
-        }
-    }
-
-    *samples = g_buf[pick];
-    g_taken = pick;
-    return true;
+    /* in timer mode, blocks are switched inside the interrupt, so that cannot be observed */
+    return g_timing.use_dma && dma_channel_is_busy(g_dma_ch[i]);
 }
 
-void
-weft_adc_stream_release_block(void)
+uint16_t
+weft_adc_stream_take_block(uint8_t *payload)
 {
-    if (g_taken < 0)
-        return;
-    g_blocks[g_taken].ready = false;
-    g_taken = -1;
+    if (!g_running)
+        return 0;
+    const uint i = g_ready[0] ? 0 : 1;
+    if (!g_ready[i])
+        return 0;
+
+    const uint32_t block_idx = g_block_idx[i];
+    __dmb();
+    const size_t data_len = (size_t)g_block_samples * sizeof(uint16_t);
+    uint8_t *data = payload + sizeof(WeftMsgAdcBlockHdr);
+    memcpy(data, g_buf[i], data_len);
+
+    /* the hardware may have started overwriting the buffer while we were copying it; then the
+     * block was already counted as dropped */
+    uint16_t dropped = 0;
+    const uint32_t irq_state = save_and_disable_interrupts();
+    const bool intact = g_ready[i] && g_block_idx[i] == block_idx && !wf_buffer_filling(i);
+    if (intact) {
+        g_ready[i] = false;
+        dropped = g_dropped;
+        g_dropped = 0;
+    }
+    restore_interrupts(irq_state);
+    if (!intact)
+        return 0;
+
+    const uint64_t row0 = (uint64_t)block_idx * g_rows_per_block;
+    const WeftMsgAdcBlockHdr hdr = {
+        .channel_mask = g_mask,
+        .sample_count = g_block_samples,
+        .period_ns = g_timing.period_ns,
+        .t_first_us = g_t0_us + weft_adc_row_offset_us(&g_timing, row0),
+        .dropped_blocks = dropped,
+        ._pad = 0,
+    };
+    memcpy(payload, &hdr, sizeof(hdr));
+
+    /* remember the last row for single reads */
+    const uint8_t *last_row = data + data_len - g_nchan * sizeof(uint16_t);
+    for (uint c = 0; c < g_nchan; c++)
+        memcpy(&g_last_value[g_channels[c]], last_row + c * sizeof(uint16_t), sizeof(uint16_t));
+    g_last_value_t = g_t0_us + weft_adc_row_offset_us(&g_timing, row0 + g_rows_per_block - 1);
+
+    return (uint16_t)(sizeof(hdr) + data_len);
 }
 
 WeftError
@@ -408,22 +377,24 @@ weft_adc_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
 {
     if (channel >= NUM_ADC_CHANNELS)
         return WEFT_ERROR_PIN_NOT_ADC;
+    const uint16_t bit = (uint16_t)(1u << channel);
+    const bool internal = (weft_adc_ext_channel_mask() & bit) == 0;
+    if (!internal && weft_pins_get_mode(ADC_BASE_PIN + channel) != WEFT_PIN_AIN)
+        return WEFT_ERROR_PIN_NOT_ADC;
 
     if (g_running) {
-        if ((g_mask & (1u << channel)) == 0)
+        /* the ADC belongs to the stream, answer with the latest streamed value */
+        if ((g_mask & bit) == 0 || g_last_value_t == 0)
             return WEFT_ERROR_BUSY;
-        const uint32_t irq_state = save_and_disable_interrupts();
         *value = g_last_value[channel];
-        *t_us = g_last_value_t[channel];
-        restore_interrupts(irq_state);
-        return *t_us == 0 ? WEFT_ERROR_BUSY : WEFT_ERROR_NONE;
+        *t_us = g_last_value_t;
+        return WEFT_ERROR_NONE;
     }
 
-    if (channel == WEFT_ADC_TEMP_CHANNEL) {
+    if (channel == WEFT_ADC_TEMP_CHANNEL)
         adc_set_temp_sensor_enabled(true);
-    } else {
-        adc_gpio_init(ADC_BASE_PIN + channel);
-    }
+    else if (internal)
+        adc_gpio_init(ADC_BASE_PIN + channel); /* reserved pin with a board signal, e.g. VSYS */
     adc_select_input(channel);
     *value = adc_read();
     *t_us = time_us_64();

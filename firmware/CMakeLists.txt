@@ -36,6 +36,8 @@ target_compile_definitions(${WEFT_TARGET} PRIVATE
     WEFT_FW_VERSION_PATCH=${WEFT_VERSION_PATCH}
     # more headroom for the frame scratch buffers
     PICO_STACK_SIZE=0x1000
+    # the default alarm pool also holds one pending debounce re-check per input pin
+    PICO_TIME_DEFAULT_ALARM_POOL_MAX_TIMERS=64
 )
 
 target_compile_options(${WEFT_TARGET} PRIVATE -Wall -Wextra)

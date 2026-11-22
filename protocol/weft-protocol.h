@@ -11,21 +11,25 @@
  *
  *   0x00  [ TYPE u8 | SEQ u8 | PAYLOAD[len] | CRC8 ]  --COBS-->  ...bytes...  0x00
  *
- * The frame body is COBS-encoded (Consistent Overhead Byte Stuffing) and enclosed in
- * zero bytes, so a zero byte is always a frame boundary: a receiver resyncs at the next
- * one after any garbage, and garbage can never merge into the frame that follows it. CRC-8 (poly 0x07, init 0x00)
- * covers TYPE, SEQ and PAYLOAD. The transport (USB CDC-ACM) is reliable; the CRC only guards against stale bytes and
- * programming errors. A lone 0x00 is a harmless "flush" byte.
+ * The frame body is COBS-encoded (Consistent Overhead Byte Stuffing) and enclosed in zero
+ * bytes, so a zero byte is always a frame boundary: a receiver resyncs at the next one after
+ * any garbage, and garbage can never merge into the frame that follows it. A lone 0x00 is a
+ * harmless "flush" byte. CRC-8 (poly 0x07, init 0x00) covers TYPE, SEQ and PAYLOAD. The
+ * transport (USB CDC-ACM) is reliable, the CRC only guards against stale bytes and
+ * programming errors.
  *
- * Sessions: STREAM_START opens a session, RESET or stopping all streams closes it.
- * If the host closes the port (DTR drop) while a session is active, the board resets
- * all pins to a safe state. Outside a session, opening/closing the port does nothing,
- * so other programs probing the port cannot disturb a configured board.
+ * Every request from the host is answered with exactly one reply, ACK or NACK unless noted
+ * otherwise in WeftMsgType. SEQ is chosen by the host for requests and echoed in the
+ * reply. Unsolicited device messages (stream data, logs) carry a rolling device counter as
+ * SEQ instead; replies and unsolicited messages never share a message type, so the type alone
+ * tells them apart.
  *
- * SEQ is chosen by the host for requests and echoed in ACK/NACK/PONG and other
- * direct replies. Unsolicited device messages carry a rolling device counter.
+ * Sessions: STREAM_START opens a session, RESET or stopping all streams closes it. If the host
+ * closes the port (DTR drop) while a session is active, the board resets all pins to a safe
+ * state. Outside a session, opening/closing the port does nothing, so other programs probing
+ * the port cannot disturb a configured board.
  *
- * Device timestamps (t_*_us) are microseconds since device boot, taken from the
+ * Device timestamps (t_*_us, exec_at_us) are microseconds since device boot, taken from the
  * 1 MHz hardware timer, which is derived from the crystal oscillator.
  */
 
@@ -52,55 +56,62 @@ extern "C" {
 #define WEFT_USB_PID     0x000A
 #define WEFT_USB_PRODUCT "Syntalos Weft"
 
+/* MSVC lacks GNU attributes; on Windows, use clang-cl or MinGW */
+#if defined(_MSC_VER) && !defined(__clang__)
+#error "The Weft protocol code needs GCC or Clang (on Windows: clang-cl or MinGW)"
+#endif
 #define WEFT_PACKED __attribute__((packed))
 
-/* Message types */
+/* Message types, with their payload struct */
 typedef enum {
     WEFT_MSG_NONE = 0x00,
 
-    /* host -> device */
-    WEFT_MSG_IDENT_REQ = 0x01,
-    WEFT_MSG_RESET = 0x02, /* payload: WeftMsgReset */
-    WEFT_MSG_SET_PIN_MODE = 0x03,
-    WEFT_MSG_SET_ADC = 0x04,
-    WEFT_MSG_WRITE_DIGITAL = 0x05,
-    WEFT_MSG_WRITE_PWM = 0x06,
-    WEFT_MSG_PULSE_DIGITAL = 0x07,
-    WEFT_MSG_PULSE_PWM = 0x08,
-    WEFT_MSG_READ_ANALOG_ONCE = 0x09,
-    WEFT_MSG_PING = 0x0A,
-    WEFT_MSG_STREAM_START = 0x0B,
-    WEFT_MSG_STREAM_STOP = 0x0C,
-    WEFT_MSG_READ_DIGITAL_ONCE = 0x0D,
-    WEFT_MSG_REBOOT_BOOTSEL = 0x0E, /* reboot into the USB bootloader (payload: WeftMsgReset) */
+    /* host -> device requests, answered with ACK or NACK unless noted otherwise */
+    WEFT_MSG_IDENT_REQ = 0x01,         /* no payload, reply: IDENT_REPLY */
+    WEFT_MSG_RESET = 0x02,             /* WeftMsgReset */
+    WEFT_MSG_SET_PIN_MODE = 0x03,      /* WeftMsgSetPinMode */
+    WEFT_MSG_SET_ADC = 0x04,           /* WeftMsgSetAdc */
+    WEFT_MSG_WRITE_DIGITAL = 0x05,     /* WeftMsgWriteDigital */
+    WEFT_MSG_WRITE_PWM = 0x06,         /* WeftMsgWritePwm */
+    WEFT_MSG_PULSE_DIGITAL = 0x07,     /* WeftMsgPulseDigital */
+    WEFT_MSG_PULSE_PWM = 0x08,         /* WeftMsgPulsePwm */
+    WEFT_MSG_READ_ANALOG_ONCE = 0x09,  /* WeftMsgReadAnalogOnce, reply: ADC_ONCE or NACK */
+    WEFT_MSG_PING = 0x0A,              /* WeftMsgPing, reply: PONG or NACK */
+    WEFT_MSG_STREAM_START = 0x0B,      /* WeftMsgStream */
+    WEFT_MSG_STREAM_STOP = 0x0C,       /* WeftMsgStream */
+    WEFT_MSG_READ_DIGITAL_ONCE = 0x0D, /* WeftMsgReadDigitalOnce, reply: DIGITAL_ONCE or NACK */
+    WEFT_MSG_REBOOT_BOOTSEL = 0x0E,    /* WeftMsgReset, reboots into the USB bootloader after the ACK */
 
-    /* device -> host */
-    WEFT_MSG_IDENT_REPLY = 0x80,
-    WEFT_MSG_ACK = 0x81,
-    WEFT_MSG_NACK = 0x82,
-    WEFT_MSG_DIGITAL_EVENT = 0x83,
-    WEFT_MSG_ADC_BLOCK = 0x84,
-    WEFT_MSG_ADC_ONCE = 0x85,
-    WEFT_MSG_PONG = 0x86,
-    WEFT_MSG_LOG = 0x87,
-    WEFT_MSG_EVENT_OVERFLOW = 0x88,
+    /* device -> host replies (SEQ echoes the request) */
+    WEFT_MSG_IDENT_REPLY = 0x80,  /* WeftMsgIdentReply */
+    WEFT_MSG_ACK = 0x81,          /* WeftMsgAck */
+    WEFT_MSG_NACK = 0x82,         /* WeftMsgNack */
+    WEFT_MSG_ADC_ONCE = 0x85,     /* WeftMsgAdcOnce */
+    WEFT_MSG_PONG = 0x86,         /* WeftMsgPong */
+    WEFT_MSG_DIGITAL_ONCE = 0x89, /* WeftMsgDigitalOnce */
+
+    /* device -> host unsolicited messages (SEQ is a rolling device counter) */
+    WEFT_MSG_DIGITAL_EVENT = 0x83,  /* WeftMsgDigitalEvent */
+    WEFT_MSG_ADC_BLOCK = 0x84,      /* WeftMsgAdcBlockHdr, followed by the samples */
+    WEFT_MSG_LOG = 0x87,            /* WeftMsgLogHdr, followed by the text */
+    WEFT_MSG_EVENT_OVERFLOW = 0x88, /* WeftMsgEventOverflow */
 } WeftMsgType;
 
 typedef enum {
     WEFT_ERROR_NONE = 0,
-    WEFT_ERROR_BAD_PIN = 1,
-    WEFT_ERROR_BAD_MODE = 2,
-    WEFT_ERROR_PIN_NOT_OUTPUT = 3,
-    WEFT_ERROR_PIN_NOT_PWM = 4,
-    WEFT_ERROR_PIN_NOT_ADC = 5,
-    WEFT_ERROR_BAD_RATE = 6,
-    WEFT_ERROR_PWM_SLICE_CONFLICT = 7,
-    WEFT_ERROR_NO_ALARM_SLOT = 8,
-    WEFT_ERROR_BAD_LENGTH = 9,
-    WEFT_ERROR_UNKNOWN_TYPE = 10,
-    WEFT_ERROR_NOT_SUPPORTED = 11,
-    WEFT_ERROR_BUSY = 12,
-    WEFT_ERROR_BAD_VALUE = 13,
+    WEFT_ERROR_BAD_PIN = 1,            /* pin does not exist or is reserved */
+    WEFT_ERROR_BAD_MODE = 2,           /* mode unknown or not supported on this pin, or pin is no digital I/O */
+    WEFT_ERROR_PIN_NOT_OUTPUT = 3,     /* pin is not configured as digital output */
+    WEFT_ERROR_PIN_NOT_PWM = 4,        /* pin is not configured as PWM output */
+    WEFT_ERROR_PIN_NOT_ADC = 5,        /* no ADC channel for this pin or channel number, or pin is not in AIN mode */
+    WEFT_ERROR_BAD_RATE = 6,           /* ADC sampling rate out of range */
+    WEFT_ERROR_PWM_SLICE_CONFLICT = 7, /* PWM frequency differs from another pin on the same slice */
+    WEFT_ERROR_NO_ALARM_SLOT = 8,      /* no free alarm, e.g. too many pending pulses or scheduled actions */
+    WEFT_ERROR_BAD_LENGTH = 9,         /* payload length does not match the message type */
+    WEFT_ERROR_UNKNOWN_TYPE = 10,      /* unknown message type */
+    WEFT_ERROR_NOT_SUPPORTED = 11,     /* e.g. starting the ADC stream before SET_ADC */
+    WEFT_ERROR_BUSY = 12,              /* pin or ADC is in use by the running ADC stream */
+    WEFT_ERROR_BAD_VALUE = 13,         /* a payload field is out of range */
 } WeftError;
 
 typedef enum {
@@ -123,8 +134,8 @@ typedef enum {
 
 /* flags in WeftMsgDigitalEvent.flags */
 typedef enum {
-    WEFT_EVF_SNAPSHOT = 1u << 0,        /* not an edge, but a requested level snapshot */
-    WEFT_EVF_OVERFLOW_BEFORE = 1u << 1, /* events were lost before this one */
+    WEFT_EVF_SNAPSHOT = 1u << 0,        /* level snapshot (no edge) */
+    WEFT_EVF_OVERFLOW_BEFORE = 1u << 1, /* events were lost right before this one */
 } WeftEventFlags;
 
 /* stream selection mask for STREAM_START / STREAM_STOP */
@@ -152,17 +163,31 @@ typedef enum {
  * Host -> device payloads
  */
 
+/*
+ * Configures a pin, releasing its previous configuration (pending pulses and scheduled
+ * actions are cancelled). If the request is rejected, the pin keeps its previous mode.
+ * Pins sampled by the running ADC stream can not be reconfigured (BUSY).
+ */
 typedef struct WEFT_PACKED {
     uint8_t pin;
     uint8_t mode;  /* WeftPinMode */
     uint8_t flags; /* WeftPinFlags (inputs) */
     uint8_t _pad;
-    /* inputs: debounce time in µs (0 = none); PWM: frequency in Hz (0 = default) */
+    /*
+     * Inputs: debounce time in µs (0 = none). Edges within this time after a reported edge
+     * are ignored. If the level changed during that time, the change is reported once the
+     * time has passed, stamped with the time of the last ignored edge.
+     * PWM: frequency in Hz (0 = 1 kHz).
+     */
     uint32_t param;
 } WeftMsgSetPinMode;
 
+/*
+ * Configures the ADC stream. The pins of all selected channels are switched to analog
+ * input. Rejected with BUSY while the ADC stream runs.
+ */
 typedef struct WEFT_PACKED {
-    uint16_t channel_mask;  /* ADC channels (bit n = channel n = GPIO adc_base_pin + n) */
+    uint16_t channel_mask;  /* channels to sample, a subset of adc_ext_channel_mask */
     uint16_t block_samples; /* samples per block (all channels), multiple of channel count; 0 = auto */
     uint32_t period_ns;     /* sampling period per channel in ns */
 } WeftMsgSetAdc;
@@ -178,30 +203,38 @@ typedef struct WEFT_PACKED {
     uint8_t pin;
     uint8_t _pad;
     uint16_t duty;    /* 0..65535 */
-    uint32_t freq_hz; /* 0 = keep current slice frequency */
+    uint32_t freq_hz; /* new slice frequency, applied together with the duty; 0 = keep */
     uint64_t exec_at_us;
 } WeftMsgWritePwm;
 
+/* A pulse on a pin with a running pulse extends it; the original level is still restored. */
 typedef struct WEFT_PACKED {
     uint8_t pin;
     uint8_t level; /* level during the pulse; the inverse is restored afterwards */
     uint16_t _pad;
-    uint32_t duration_us;
+    uint32_t duration_us; /* > 0 */
     uint64_t exec_at_us;
 } WeftMsgPulseDigital;
 
 typedef struct WEFT_PACKED {
     uint8_t pin;
     uint8_t _pad;
-    uint16_t duty; /* duty during the pulse; previous duty is restored afterwards */
-    uint32_t duration_us;
+    uint16_t duty;        /* duty during the pulse; the duty from before is restored afterwards */
+    uint32_t duration_us; /* > 0 */
     uint64_t exec_at_us;
 } WeftMsgPulsePwm;
 
+/*
+ * Channels in adc_ext_channel_mask can only be read if their pin is configured as analog
+ * input. The remaining ones (temperature sensor, board-internal signals like VSYS) can always
+ * be read. While the ADC stream runs, the reply carries the most recent streamed value of a
+ * streamed channel, and other channels are BUSY.
+ */
 typedef struct WEFT_PACKED {
     uint8_t channel;
 } WeftMsgReadAnalogOnce;
 
+/* pin must be a digital input or output (BAD_MODE otherwise), DIGITAL_ONCE has its current pad level */
 typedef struct WEFT_PACKED {
     uint8_t pin;
 } WeftMsgReadDigitalOnce;
@@ -211,7 +244,7 @@ typedef struct WEFT_PACKED {
 } WeftMsgPing;
 
 typedef struct WEFT_PACKED {
-    uint8_t mask; /* WeftStreamMask */
+    uint8_t mask; /* WeftStreamMask, non-zero and without unknown bits */
 } WeftMsgStream;
 
 /*
@@ -236,11 +269,12 @@ typedef struct WEFT_PACKED {
     uint8_t fw_patch;
     uint8_t chip; /* WeftChip */
     uint8_t gpio_count;
-    uint8_t adc_channel_count;     /* including the internal temperature channel */
-    uint16_t adc_ext_channel_mask; /* channels that map to external pins */
+    uint8_t adc_channel_count; /* all channels, including the internal temperature sensor */
+    /* channels on host-configurable pins, usable as analog input and for streaming */
+    uint16_t adc_ext_channel_mask;
     uint16_t pwm_slices;
     uint16_t max_payload;
-    uint8_t adc_base_pin;
+    uint8_t adc_base_pin; /* GPIO of ADC channel 0 */
     uint8_t _pad;
     uint8_t unique_id[8];
     char board[16]; /* NUL-padded board name, e.g. "pico2" */
@@ -249,15 +283,12 @@ typedef struct WEFT_PACKED {
 } WeftMsgIdentReply;
 
 typedef struct WEFT_PACKED {
-    uint8_t req_seq;
     uint8_t req_type;
 } WeftMsgAck;
 
 typedef struct WEFT_PACKED {
-    uint8_t req_seq;
     uint8_t req_type;
     uint8_t error; /* WeftError */
-    uint8_t _pad;
 } WeftMsgNack;
 
 typedef struct WEFT_PACKED {
@@ -272,7 +303,7 @@ typedef struct WEFT_PACKED {
 typedef struct WEFT_PACKED {
     uint16_t channel_mask;
     uint16_t sample_count;
-    uint32_t period_ns;      /* actual per-channel sampling period */
+    uint32_t period_ns;      /* actual per-channel sampling period, rounded to whole ns */
     uint64_t t_first_us;     /* device time of the first sample row */
     uint16_t dropped_blocks; /* blocks lost since the previous transmitted block */
     uint16_t _pad;
@@ -281,11 +312,18 @@ typedef struct WEFT_PACKED {
 #define WEFT_ADC_MAX_BLOCK_SAMPLES ((WEFT_MAX_PAYLOAD - sizeof(WeftMsgAdcBlockHdr)) / 2)
 
 typedef struct WEFT_PACKED {
-    uint8_t req_seq;
     uint8_t channel;
+    uint8_t _pad;
     uint16_t value;
     uint64_t t_us;
 } WeftMsgAdcOnce;
+
+typedef struct WEFT_PACKED {
+    uint8_t pin;
+    uint8_t level;
+    uint16_t _pad;
+    uint64_t t_us;
+} WeftMsgDigitalOnce;
 
 typedef struct WEFT_PACKED {
     uint64_t t1_host_us;
@@ -298,6 +336,7 @@ typedef struct WEFT_PACKED {
     uint8_t level; /* WeftLogLevel */
 } WeftMsgLogHdr;
 
+/* digital events lost since the last EVENT_OVERFLOW (the event ring was full) */
 typedef struct WEFT_PACKED {
     uint32_t lost_count;
 } WeftMsgEventOverflow;
@@ -318,11 +357,12 @@ WEFT_STATIC_ASSERT(sizeof(WeftMsgPulsePwm) == 16, "pulse_pwm size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgPing) == 8, "ping size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgReset) == 4, "reset size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgIdentReply) == 52, "ident_reply size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgAck) == 2, "ack size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgNack) == 4, "nack size");
+WEFT_STATIC_ASSERT(sizeof(WeftMsgAck) == 1, "ack size");
+WEFT_STATIC_ASSERT(sizeof(WeftMsgNack) == 2, "nack size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgDigitalEvent) == 12, "digital_event size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgAdcBlockHdr) == 20, "adc_block_hdr size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgAdcOnce) == 12, "adc_once size");
+WEFT_STATIC_ASSERT(sizeof(WeftMsgDigitalOnce) == 12, "digital_once size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgPong) == 24, "pong size");
 WEFT_STATIC_ASSERT(sizeof(WeftMsgEventOverflow) == 4, "event_overflow size");
 #endif

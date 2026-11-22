@@ -21,10 +21,15 @@
 
 /*
  * Large TX FIFO so that a full ADC block (up to ~1 KiB) never stalls the main loop
- * waiting for the host; the endpoint buffer stays at the full-speed bulk packet size.
+ * waiting for the host.
+ * Each flush moves at most one endpoint buffer into a USB transfer, and the next one
+ * needs another pass through the main loop. With a single 64-byte packet per transfer
+ * that limits throughput to ~250 KiB/s; larger transfers are split into packets by the
+ * USB interrupt, so the main loop no longer matters. Short host commands still complete
+ * an OUT transfer immediately.
  */
-#define CFG_TUD_CDC_RX_BUFSIZE 1024
+#define CFG_TUD_CDC_RX_BUFSIZE 2048
 #define CFG_TUD_CDC_TX_BUFSIZE 4096
-#define CFG_TUD_CDC_EP_BUFSIZE 64
+#define CFG_TUD_CDC_EP_BUFSIZE 1024
 
 #endif /* WEFT_TUSB_CONFIG_H */
