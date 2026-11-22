@@ -1,0 +1,31 @@
+{
+    "version": 3,
+    "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
+    "configurePresets": [
+        {
+            "name": "dev",
+            "displayName": "Everything (debug)",
+            "description": "Library, Weft Workbench and tests in debug mode, plus the firmware images",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/dev",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "firmware-pico2",
+            "displayName": "Firmware for Pico 2",
+            "description": "Only the firmware, for the Pico 2; lets IDEs resolve the firmware sources",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/firmware-pico2",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "FIRMWARE_BOARD": "pico2"
+            }
+        }
+    ],
+    "buildPresets": [
+        {"name": "dev", "configurePreset": "dev"},
+        {"name": "firmware-pico2", "configurePreset": "firmware-pico2"}
+    ]
+}

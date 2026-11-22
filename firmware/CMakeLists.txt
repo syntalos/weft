@@ -1,17 +1,7 @@
-cmake_minimum_required(VERSION 3.13)
-
-# Select the target board before including the SDK, e.g.:
-#   cmake -B build-pico  -DPICO_BOARD=pico
-#   cmake -B build-pico2 -DPICO_BOARD=pico2
-include(pico_sdk_import.cmake)
-project(SyntalosWeft C CXX ASM)
-
-pico_sdk_init()
-
-set(WEFT_VERSION_MAJOR 0)
-set(WEFT_VERSION_MINOR 1)
-set(WEFT_VERSION_PATCH 0)
-set(WEFT_VERSION "${WEFT_VERSION_MAJOR}.${WEFT_VERSION_MINOR}.${WEFT_VERSION_PATCH}")
+# Firmware for the Pico boards, cross-compiled with the Pico SDK.
+#
+# The CMakeLists.txt in the repository root adds this directory when configured with
+# FIRMWARE_BOARD set, after it has set up the SDK and its toolchain.
 
 set(WEFT_TARGET syntalos-weft)
 add_executable(${WEFT_TARGET}
@@ -22,18 +12,18 @@ add_executable(${WEFT_TARGET}
     src/pins.c
     src/outputs.c
     src/adc-stream.c
-    protocol/weft-frame.c
+    ../protocol/weft-frame.c
 )
 
 target_include_directories(${WEFT_TARGET} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src
-    ${CMAKE_CURRENT_LIST_DIR}/protocol
+    ${CMAKE_CURRENT_LIST_DIR}/../protocol
 )
 
 target_compile_definitions(${WEFT_TARGET} PRIVATE
-    WEFT_FW_VERSION_MAJOR=${WEFT_VERSION_MAJOR}
-    WEFT_FW_VERSION_MINOR=${WEFT_VERSION_MINOR}
-    WEFT_FW_VERSION_PATCH=${WEFT_VERSION_PATCH}
+    WEFT_FW_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    WEFT_FW_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    WEFT_FW_VERSION_PATCH=${PROJECT_VERSION_PATCH}
     # more headroom for the frame scratch buffers
     PICO_STACK_SIZE=0x1000
     # the default alarm pool also holds one pending debounce re-check per input pin
@@ -68,5 +58,5 @@ pico_add_extra_outputs(${WEFT_TARGET})
 # metadata (visible via `picotool info`)
 pico_set_program_name(${WEFT_TARGET} "Syntalos Weft TRX")
 pico_set_program_description(${WEFT_TARGET} "Timestamped low-latency digital/analog I/O for Syntalos")
-pico_set_program_version(${WEFT_TARGET} "${WEFT_VERSION}")
+pico_set_program_version(${WEFT_TARGET} "${PROJECT_VERSION}")
 pico_set_program_url(${WEFT_TARGET} "https://github.com/syntalos/weft")
