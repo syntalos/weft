@@ -46,13 +46,7 @@ weft_usb_link_connected(void)
 bool
 weft_usb_link_send(WeftMsgType type, uint8_t seq, const void *payload, uint16_t len)
 {
-    const size_t total = weft_frame_encode(
-        g_tx_frame,
-        sizeof(g_tx_frame),
-        type,
-        seq,
-        payload,
-        len);
+    const size_t total = weft_frame_encode(g_tx_frame, sizeof(g_tx_frame), type, seq, payload, len);
     if (total == 0)
         return false;
     if (!tud_cdc_connected())
@@ -61,8 +55,7 @@ weft_usb_link_send(WeftMsgType type, uint8_t seq, const void *payload, uint16_t 
     size_t off = 0;
     uint64_t last_progress = time_us_64();
     while (off < total) {
-        const uint32_t written =
-            tud_cdc_write(&g_tx_frame[off], (uint32_t)(total - off));
+        const uint32_t written = tud_cdc_write(&g_tx_frame[off], (uint32_t)(total - off));
         off += written;
         if (off >= total)
             break;
@@ -125,20 +118,12 @@ weft_usb_link_log(uint8_t level, const char *fmt, ...)
 
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(
-        (char *)&payload[sizeof(*hdr)],
-        sizeof(payload) - sizeof(*hdr),
-        fmt,
-        ap);
+    int n = vsnprintf((char *)&payload[sizeof(*hdr)], sizeof(payload) - sizeof(*hdr), fmt, ap);
     va_end(ap);
     if (n < 0)
         return;
     if ((size_t)n > sizeof(payload) - sizeof(*hdr))
         n = (int)(sizeof(payload) - sizeof(*hdr));
 
-    weft_usb_link_send(
-        WEFT_MSG_LOG,
-        weft_usb_link_next_seq(),
-        payload,
-        (uint16_t)(sizeof(*hdr) + n));
+    weft_usb_link_send(WEFT_MSG_LOG, weft_usb_link_next_seq(), payload, (uint16_t)(sizeof(*hdr) + n));
 }

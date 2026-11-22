@@ -105,8 +105,7 @@ __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
 
     if (!g_reporting)
         return;
-    if ((level && (p->flags & WEFT_PINF_REPORT_RISING))
-        || (!level && (p->flags & WEFT_PINF_REPORT_FALLING)))
+    if ((level && (p->flags & WEFT_PINF_REPORT_RISING)) || (!level && (p->flags & WEFT_PINF_REPORT_FALLING)))
         wf_ring_push((uint8_t)gpio, level, 0, now);
 }
 
@@ -140,8 +139,7 @@ weft_pins_valid(uint pin)
 bool
 weft_pins_mode_is_input(WeftPinMode mode)
 {
-    return mode == WEFT_PIN_DIN || mode == WEFT_PIN_DIN_PULLUP
-           || mode == WEFT_PIN_DIN_PULLDOWN;
+    return mode == WEFT_PIN_DIN || mode == WEFT_PIN_DIN_PULLUP || mode == WEFT_PIN_DIN_PULLDOWN;
 }
 
 static void
@@ -169,12 +167,10 @@ weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t para
 
 #if defined(PICO_DEFAULT_LED_PIN)
     /* the on-board LED may only be driven, never read */
-    if (pin == PICO_DEFAULT_LED_PIN && mode != WEFT_PIN_UNUSED
-        && mode != WEFT_PIN_DOUT && mode != WEFT_PIN_PWM)
+    if (pin == PICO_DEFAULT_LED_PIN && mode != WEFT_PIN_UNUSED && mode != WEFT_PIN_DOUT && mode != WEFT_PIN_PWM)
         return WEFT_ERROR_BAD_MODE;
 #endif
-    if (mode == WEFT_PIN_AIN
-        && (pin < ADC_BASE_PIN || pin >= ADC_BASE_PIN + NUM_ADC_CHANNELS - 1))
+    if (mode == WEFT_PIN_AIN && (pin < ADC_BASE_PIN || pin >= ADC_BASE_PIN + NUM_ADC_CHANNELS - 1))
         return WEFT_ERROR_PIN_NOT_ADC;
 
     wf_pin_release(pin);
@@ -189,10 +185,7 @@ weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t para
     case WEFT_PIN_DIN_PULLDOWN: {
         gpio_init(pin);
         gpio_set_dir(pin, GPIO_IN);
-        gpio_set_pulls(
-            pin,
-            mode == WEFT_PIN_DIN_PULLUP,
-            mode == WEFT_PIN_DIN_PULLDOWN);
+        gpio_set_pulls(pin, mode == WEFT_PIN_DIN_PULLUP, mode == WEFT_PIN_DIN_PULLDOWN);
         /* let the pull settle before taking the reference level */
         busy_wait_us(20);
 
@@ -205,18 +198,11 @@ weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t para
         restore_interrupts(irq_state);
 
         if (flags & (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING))
-            gpio_set_irq_enabled(
-                pin,
-                GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL,
-                true);
+            gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
         /* when not streaming yet, the snapshot is emitted once streaming starts
          */
         if ((flags & WEFT_PINF_REPORT_INITIAL) && g_reporting)
-            wf_ring_push(
-                (uint8_t)pin,
-                p->last_level,
-                WEFT_EVF_SNAPSHOT,
-                time_us_64());
+            wf_ring_push((uint8_t)pin, p->last_level, WEFT_EVF_SNAPSHOT, time_us_64());
         return WEFT_ERROR_NONE;
     }
 
@@ -274,13 +260,8 @@ weft_pins_emit_initial_snapshots(void)
     const uint64_t now = time_us_64();
     for (uint pin = 0; pin < NUM_BANK0_GPIOS; pin++) {
         const WeftPinState *p = &g_pins[pin];
-        if (weft_pins_mode_is_input(p->mode)
-            && (p->flags & WEFT_PINF_REPORT_INITIAL))
-            wf_ring_push(
-                (uint8_t)pin,
-                gpio_get(pin) ? 1 : 0,
-                WEFT_EVF_SNAPSHOT,
-                now);
+        if (weft_pins_mode_is_input(p->mode) && (p->flags & WEFT_PINF_REPORT_INITIAL))
+            wf_ring_push((uint8_t)pin, gpio_get(pin) ? 1 : 0, WEFT_EVF_SNAPSHOT, now);
     }
 }
 

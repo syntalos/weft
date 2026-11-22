@@ -36,10 +36,7 @@ wf_resetd_reset(uint8_t rhport)
 }
 
 static uint16_t
-wf_resetd_open(
-    uint8_t rhport,
-    tusb_desc_interface_t const *itf_desc,
-    uint16_t max_len)
+wf_resetd_open(uint8_t rhport, tusb_desc_interface_t const *itf_desc, uint16_t max_len)
 {
     (void)rhport;
     TU_VERIFY(
@@ -54,10 +51,7 @@ wf_resetd_open(
 }
 
 static bool
-wf_resetd_control_xfer_cb(
-    uint8_t rhport,
-    uint8_t stage,
-    tusb_control_request_t const *request)
+wf_resetd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
 {
     (void)rhport;
     if (stage != CONTROL_STAGE_SETUP)
@@ -81,11 +75,7 @@ wf_resetd_control_xfer_cb(
 }
 
 static bool
-wf_resetd_xfer_cb(
-    uint8_t rhport,
-    uint8_t ep_addr,
-    xfer_result_t result,
-    uint32_t xferred_bytes)
+wf_resetd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes)
 {
     (void)rhport;
     (void)ep_addr;

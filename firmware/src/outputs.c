@@ -68,8 +68,7 @@ weft_outputs_init(void)
     memset(g_slices, 0, sizeof(g_slices));
     memset(g_sched, 0, sizeof(g_sched));
     if (g_pool == NULL)
-        g_pool =
-            alarm_pool_create_with_unused_hardware_alarm(WEFT_OUTPUT_ALARM_SLOTS);
+        g_pool = alarm_pool_create_with_unused_hardware_alarm(WEFT_OUTPUT_ALARM_SLOTS);
 }
 
 /*
@@ -77,11 +76,7 @@ weft_outputs_init(void)
  */
 
 static WeftError
-wf_pwm_calc_params(
-    uint32_t freq_hz,
-    uint16_t *wrap_out,
-    uint8_t *div_int_out,
-    uint8_t *div_frac4_out)
+wf_pwm_calc_params(uint32_t freq_hz, uint16_t *wrap_out, uint8_t *div_int_out, uint8_t *div_frac4_out)
 {
     if (freq_hz == 0)
         return WEFT_ERROR_BAD_VALUE;
@@ -144,8 +139,7 @@ wf_slice_apply_freq(uint slice, uint32_t freq_hz)
 {
     uint16_t wrap;
     uint8_t div_int, div_frac;
-    const WeftError err =
-        wf_pwm_calc_params(freq_hz, &wrap, &div_int, &div_frac);
+    const WeftError err = wf_pwm_calc_params(freq_hz, &wrap, &div_int, &div_frac);
     if (err != WEFT_ERROR_NONE)
         return err;
 
@@ -243,9 +237,7 @@ wf_pulse_end_cb(alarm_id_t id, void *user_data)
 
     if (g_pins[pin].mode == WEFT_PIN_PWM) {
         o->duty = o->pulse_restore_duty;
-        pwm_set_gpio_level(
-            pin,
-            wf_duty_to_level(o->duty, g_slices[wf_slice_of(pin)].wrap));
+        pwm_set_gpio_level(pin, wf_duty_to_level(o->duty, g_slices[wf_slice_of(pin)].wrap));
     } else {
         gpio_put(pin, o->pulse_restore_level);
         g_pins[pin].last_level = o->pulse_restore_level;
@@ -269,12 +261,8 @@ wf_start_pulse_digital(uint pin, uint8_t level, uint32_t duration_us)
     }
     gpio_put(pin, level);
     g_pins[pin].last_level = level;
-    const alarm_id_t id = alarm_pool_add_alarm_in_us(
-        g_pool,
-        duration_us,
-        wf_pulse_end_cb,
-        (void *)(uintptr_t)pin,
-        true);
+    const alarm_id_t id =
+        alarm_pool_add_alarm_in_us(g_pool, duration_us, wf_pulse_end_cb, (void *)(uintptr_t)pin, true);
     if (id < 0) {
         restore_interrupts(irq_state);
         gpio_put(pin, o->pulse_restore_level);
@@ -300,12 +288,8 @@ wf_start_pulse_pwm(uint pin, uint16_t duty, uint32_t duration_us)
     }
     o->duty = duty;
     pwm_set_gpio_level(pin, wf_duty_to_level(duty, wrap));
-    const alarm_id_t id = alarm_pool_add_alarm_in_us(
-        g_pool,
-        duration_us,
-        wf_pulse_end_cb,
-        (void *)(uintptr_t)pin,
-        true);
+    const alarm_id_t id =
+        alarm_pool_add_alarm_in_us(g_pool, duration_us, wf_pulse_end_cb, (void *)(uintptr_t)pin, true);
     if (id < 0) {
         o->duty = o->pulse_restore_duty;
         pwm_set_gpio_level(pin, wf_duty_to_level(o->duty, wrap));
@@ -348,9 +332,7 @@ wf_execute_action(const WeftSchedAction *a)
             o->pulse_active = false;
         }
         o->duty = a->duty;
-        pwm_set_gpio_level(
-            pin,
-            wf_duty_to_level(a->duty, g_slices[wf_slice_of(pin)].wrap));
+        pwm_set_gpio_level(pin, wf_duty_to_level(a->duty, g_slices[wf_slice_of(pin)].wrap));
         restore_interrupts(irq_state);
         return WEFT_ERROR_NONE;
     }
@@ -398,12 +380,7 @@ wf_submit_action(const WeftSchedAction *a, uint64_t exec_at_us)
         return WEFT_ERROR_NO_ALARM_SLOT;
     }
     *slot = *a;
-    const alarm_id_t id = alarm_pool_add_alarm_at(
-        g_pool,
-        from_us_since_boot(exec_at_us),
-        wf_sched_fire_cb,
-        slot,
-        true);
+    const alarm_id_t id = alarm_pool_add_alarm_at(g_pool, from_us_since_boot(exec_at_us), wf_sched_fire_cb, slot, true);
     if (id < 0) {
         slot->kind = WEFT_SCHED_NONE;
         restore_interrupts(irq_state);
@@ -425,19 +402,12 @@ weft_outputs_write_digital(uint pin, uint8_t level, uint64_t exec_at_us)
         return WEFT_ERROR_BAD_PIN;
     if (g_pins[pin].mode != WEFT_PIN_DOUT)
         return WEFT_ERROR_PIN_NOT_OUTPUT;
-    const WeftSchedAction a = {
-        .kind = WEFT_SCHED_WRITE_DIGITAL,
-        .pin = (uint8_t)pin,
-        .level = level};
+    const WeftSchedAction a = {.kind = WEFT_SCHED_WRITE_DIGITAL, .pin = (uint8_t)pin, .level = level};
     return wf_submit_action(&a, exec_at_us);
 }
 
 WeftError
-weft_outputs_write_pwm(
-    uint pin,
-    uint16_t duty,
-    uint32_t freq_hz,
-    uint64_t exec_at_us)
+weft_outputs_write_pwm(uint pin, uint16_t duty, uint32_t freq_hz, uint64_t exec_at_us)
 {
     if (!weft_pins_valid(pin))
         return WEFT_ERROR_BAD_PIN;
@@ -455,19 +425,12 @@ weft_outputs_write_pwm(
             g_pins[pin].param = freq_hz;
         }
     }
-    const WeftSchedAction a = {
-        .kind = WEFT_SCHED_WRITE_PWM,
-        .pin = (uint8_t)pin,
-        .duty = duty};
+    const WeftSchedAction a = {.kind = WEFT_SCHED_WRITE_PWM, .pin = (uint8_t)pin, .duty = duty};
     return wf_submit_action(&a, exec_at_us);
 }
 
 WeftError
-weft_outputs_pulse_digital(
-    uint pin,
-    uint8_t level,
-    uint32_t duration_us,
-    uint64_t exec_at_us)
+weft_outputs_pulse_digital(uint pin, uint8_t level, uint32_t duration_us, uint64_t exec_at_us)
 {
     if (!weft_pins_valid(pin))
         return WEFT_ERROR_BAD_PIN;
@@ -475,20 +438,13 @@ weft_outputs_pulse_digital(
         return WEFT_ERROR_PIN_NOT_OUTPUT;
     if (duration_us == 0)
         return WEFT_ERROR_BAD_VALUE;
-    const WeftSchedAction a = {
-        .kind = WEFT_SCHED_PULSE_DIGITAL,
-        .pin = (uint8_t)pin,
-        .level = level,
-        .duration_us = duration_us};
+    const WeftSchedAction a =
+        {.kind = WEFT_SCHED_PULSE_DIGITAL, .pin = (uint8_t)pin, .level = level, .duration_us = duration_us};
     return wf_submit_action(&a, exec_at_us);
 }
 
 WeftError
-weft_outputs_pulse_pwm(
-    uint pin,
-    uint16_t duty,
-    uint32_t duration_us,
-    uint64_t exec_at_us)
+weft_outputs_pulse_pwm(uint pin, uint16_t duty, uint32_t duration_us, uint64_t exec_at_us)
 {
     if (!weft_pins_valid(pin))
         return WEFT_ERROR_BAD_PIN;
@@ -496,11 +452,8 @@ weft_outputs_pulse_pwm(
         return WEFT_ERROR_PIN_NOT_PWM;
     if (duration_us == 0)
         return WEFT_ERROR_BAD_VALUE;
-    const WeftSchedAction a = {
-        .kind = WEFT_SCHED_PULSE_PWM,
-        .pin = (uint8_t)pin,
-        .duty = duty,
-        .duration_us = duration_us};
+    const WeftSchedAction a =
+        {.kind = WEFT_SCHED_PULSE_PWM, .pin = (uint8_t)pin, .duty = duty, .duration_us = duration_us};
     return wf_submit_action(&a, exec_at_us);
 }
 

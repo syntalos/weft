@@ -19,8 +19,7 @@
 #define WEFT_USBD_MANUFACTURER "Syntalos"
 
 #define WEFT_RPI_RESET_DESC_LEN 9
-#define WEFT_USBD_DESC_LEN                                                          \
-    (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + WEFT_RPI_RESET_DESC_LEN)
+#define WEFT_USBD_DESC_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + WEFT_RPI_RESET_DESC_LEN)
 #define WEFT_USBD_MAX_POWER_MA 250
 
 #define WEFT_USBD_ITF_CDC 0 /* needs 2 interfaces */
@@ -44,9 +43,9 @@ enum {
 };
 
 /* picotool-compatible vendor reset interface (see usb-reset-iface.c) */
-#define WEFT_RPI_RESET_DESCRIPTOR(_itfnum, _stridx)                             \
-    9, TUSB_DESC_INTERFACE, _itfnum, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC,         \
-        RESET_INTERFACE_SUBCLASS, RESET_INTERFACE_PROTOCOL, _stridx,
+#define WEFT_RPI_RESET_DESCRIPTOR(_itfnum, _stridx)                                                                    \
+    9, TUSB_DESC_INTERFACE, _itfnum, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC, RESET_INTERFACE_SUBCLASS,                       \
+        RESET_INTERFACE_PROTOCOL, _stridx,
 
 static const tusb_desc_device_t usbd_desc_device = {
     .bLength = sizeof(tusb_desc_device_t),
@@ -66,13 +65,7 @@ static const tusb_desc_device_t usbd_desc_device = {
 };
 
 static const uint8_t usbd_desc_cfg[WEFT_USBD_DESC_LEN] = {
-    TUD_CONFIG_DESCRIPTOR(
-        1,
-        WEFT_USBD_ITF_MAX,
-        WEFT_USBD_STR_0,
-        WEFT_USBD_DESC_LEN,
-        0,
-        WEFT_USBD_MAX_POWER_MA),
+    TUD_CONFIG_DESCRIPTOR(1, WEFT_USBD_ITF_MAX, WEFT_USBD_STR_0, WEFT_USBD_DESC_LEN, 0, WEFT_USBD_MAX_POWER_MA),
     TUD_CDC_DESCRIPTOR(
         WEFT_USBD_ITF_CDC,
         WEFT_USBD_STR_CDC,
@@ -115,9 +108,7 @@ tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 
     /* Assign the SN using the unique flash id */
     if (!usbd_serial_str[0])
-        pico_get_unique_board_id_string(
-            usbd_serial_str,
-            sizeof(usbd_serial_str));
+        pico_get_unique_board_id_string(usbd_serial_str, sizeof(usbd_serial_str));
 
     uint8_t len;
     if (index == WEFT_USBD_STR_0) {

@@ -62,11 +62,7 @@ wf_send_ack(uint8_t req_seq, uint8_t req_type)
 static void
 wf_send_nack(uint8_t req_seq, uint8_t req_type, WeftError err)
 {
-    const WeftMsgNack nack = {
-        .req_seq = req_seq,
-        .req_type = req_type,
-        .error = (uint8_t)err,
-        ._pad = 0};
+    const WeftMsgNack nack = {.req_seq = req_seq, .req_type = req_type, .error = (uint8_t)err, ._pad = 0};
     weft_usb_link_send(WEFT_MSG_NACK, req_seq, &nack, sizeof(nack));
 }
 
@@ -181,8 +177,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         }
         WeftMsgSetAdc m;
         memcpy(&m, p, sizeof(m));
-        const WeftError err =
-            weft_adc_stream_configure(m.channel_mask, m.period_ns, m.block_samples);
+        const WeftError err = weft_adc_stream_configure(m.channel_mask, m.period_ns, m.block_samples);
         if (err == WEFT_ERROR_NONE) {
             for (uint8_t c = 0; c < NUM_ADC_CHANNELS - 1; c++) {
                 if (m.channel_mask & (1u << c))
@@ -200,10 +195,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         }
         WeftMsgWriteDigital m;
         memcpy(&m, p, sizeof(m));
-        wf_send_result(
-            seq,
-            type,
-            weft_outputs_write_digital(m.pin, m.level, m.exec_at_us));
+        wf_send_result(seq, type, weft_outputs_write_digital(m.pin, m.level, m.exec_at_us));
         return;
     }
 
@@ -214,10 +206,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         }
         WeftMsgWritePwm m;
         memcpy(&m, p, sizeof(m));
-        wf_send_result(
-            seq,
-            type,
-            weft_outputs_write_pwm(m.pin, m.duty, m.freq_hz, m.exec_at_us));
+        wf_send_result(seq, type, weft_outputs_write_pwm(m.pin, m.duty, m.freq_hz, m.exec_at_us));
         return;
     }
 
@@ -228,10 +217,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         }
         WeftMsgPulseDigital m;
         memcpy(&m, p, sizeof(m));
-        wf_send_result(
-            seq,
-            type,
-            weft_outputs_pulse_digital(m.pin, m.level, m.duration_us, m.exec_at_us));
+        wf_send_result(seq, type, weft_outputs_pulse_digital(m.pin, m.level, m.duration_us, m.exec_at_us));
         return;
     }
 
@@ -242,10 +228,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         }
         WeftMsgPulsePwm m;
         memcpy(&m, p, sizeof(m));
-        wf_send_result(
-            seq,
-            type,
-            weft_outputs_pulse_pwm(m.pin, m.duty, m.duration_us, m.exec_at_us));
+        wf_send_result(seq, type, weft_outputs_pulse_pwm(m.pin, m.duty, m.duration_us, m.exec_at_us));
         return;
     }
 
@@ -261,8 +244,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
             wf_send_nack(seq, type, err);
             return;
         }
-        const WeftMsgAdcOnce r =
-            {.req_seq = seq, .channel = p[0], .value = value, .t_us = t_us};
+        const WeftMsgAdcOnce r = {.req_seq = seq, .channel = p[0], .value = value, .t_us = t_us};
         weft_usb_link_send(WEFT_MSG_ADC_ONCE, seq, &r, sizeof(r));
         return;
     }
@@ -336,8 +318,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         wf_reset_all();
         wf_send_ack(seq, type);
         weft_usb_link_flush();
-        busy_wait_ms(
-            50); /* let the ACK leave before the USB controller disappears */
+        busy_wait_ms(50); /* let the ACK leave before the USB controller disappears */
         rom_reset_usb_boot_extra(-1, 0, false);
         return;
 
@@ -366,21 +347,13 @@ wf_pump_events(void)
     if (g_streams & WEFT_STREAM_DIGITAL) {
         WeftMsgDigitalEvent ev;
         for (int i = 0; i < WEFT_MAX_EVENTS_PER_LOOP && weft_pins_pop_event(&ev); i++) {
-            if (!weft_usb_link_send(
-                    WEFT_MSG_DIGITAL_EVENT,
-                    weft_usb_link_next_seq(),
-                    &ev,
-                    sizeof(ev)))
+            if (!weft_usb_link_send(WEFT_MSG_DIGITAL_EVENT, weft_usb_link_next_seq(), &ev, sizeof(ev)))
                 break;
         }
         const uint32_t lost = weft_pins_take_overflow();
         if (lost > 0) {
             const WeftMsgEventOverflow ov = {.lost_count = lost};
-            weft_usb_link_send(
-                WEFT_MSG_EVENT_OVERFLOW,
-                weft_usb_link_next_seq(),
-                &ov,
-                sizeof(ov));
+            weft_usb_link_send(WEFT_MSG_EVENT_OVERFLOW, weft_usb_link_next_seq(), &ov, sizeof(ov));
         }
     } else {
         /* drop anything captured while not streaming */
@@ -424,8 +397,7 @@ wf_update_led(bool connected)
 int
 main(void)
 {
-    bi_decl(bi_program_feature(
-        "Weft protocol v" __XSTRING(WEFT_PROTO_VERSION_MAJOR)));
+    bi_decl(bi_program_feature("Weft protocol v" __XSTRING(WEFT_PROTO_VERSION_MAJOR)));
 
     weft_pins_init();
     weft_outputs_init();
