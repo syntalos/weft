@@ -566,6 +566,10 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         if (req == nullptr)
             return;
         auto message = std::format("{} rejected: {}", req->describe(), rejectionReason(m.error));
+        if (req->type == WEFT_MSG_STREAM_START && m.error == WEFT_ERROR_NOT_SUPPORTED)
+            message = std::format(
+                "{} rejected: the ADC stream was not configured (send CmdSetAdc first, or start only Streams::Digital)",
+                req->describe());
         finish(
             seq,
             handler,

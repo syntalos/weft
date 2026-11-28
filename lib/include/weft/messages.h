@@ -116,7 +116,11 @@ struct CmdReadDigital {
     uint8_t pin{0};
 };
 
-/// Start data streams; this opens a session on the board.
+/**
+ * Start data streams, which opens a session on the board.
+ * The ADC stream (Streams::Adc, and so Streams::All) needs an accepted CmdSetAdc whose pins are
+ * still analog inputs. Otherwise the board rejects the whole request and starts nothing.
+ */
 struct CmdStartStreams {
     Streams streams{Streams::All};
 };

@@ -821,3 +821,19 @@ TEST_CASE_METHOD(Fixture, "PWM frequency changes are answered with the board's t
         CHECK(session.requestsInFlight() == 1);
     }
 }
+
+TEST_CASE_METHOD(Fixture, "Starting the ADC stream without CmdSetAdc names the reason")
+{
+    REQUIRE(session.send(weft::CmdStartStreams{.streams = weft::Streams::All}));
+    roundTrip();
+    const auto &r = lastReply();
+    REQUIRE_FALSE(r.result.has_value());
+    CHECK(r.result.error().kind == weft::ErrorKind::Rejected);
+    CHECK(r.result.error().deviceError == weft::DeviceError::NotSupported);
+    CHECK_THAT(r.result.error().message, ContainsSubstring("CmdSetAdc"));
+
+    // the digital stream alone works
+    REQUIRE(session.send(weft::CmdStartStreams{.streams = weft::Streams::Digital}));
+    roundTrip();
+    CHECK(lastReply().result.has_value());
+}
