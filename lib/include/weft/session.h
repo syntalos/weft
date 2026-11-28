@@ -147,7 +147,11 @@ public:
      */
     void cancel(RequestId id);
 
-    /** Bytes waiting to be written to the port; valid until the session is changed again. */
+    /**
+     * Bytes waiting to be written to the port, valid until the session is changed again.
+     * Hand all of it to the port in one write, as a partial write can end on a full 64-byte
+     * USB packet, which the board would not see before the next write.
+     */
     std::span<const std::byte> pendingOutput() const;
 
     /** Remove @p count written bytes from the front of the output queue. */

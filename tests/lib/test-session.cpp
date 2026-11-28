@@ -399,6 +399,32 @@ TEST_CASE_METHOD(Fixture, "Unanswered requests time out")
     CHECK(session.requestsInFlight() == 0);
 }
 
+TEST_CASE_METHOD(Fixture, "Output never ends on a full USB packet")
+{
+    // 14 + 2 * 22 + 6 = 64 bytes would wait on the board until the next write, so the session appends a flush byte
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 1, .mode = weft::PinMode::DigitalOut}));
+    REQUIRE(session.send(weft::CmdPulseDigital{.pin = 1, .durationUs = 10}));
+    REQUIRE(session.send(weft::CmdPulseDigital{.pin = 1, .durationUs = 10}));
+    REQUIRE(session.send(weft::CmdIdentify{}));
+    CHECK(session.pendingOutput().size() == 65);
+    CHECK(session.pendingOutput().back() == std::byte{0});
+
+    roundTrip();
+    REQUIRE(handler.replies.size() == 4);
+
+    // also when the port takes only part of it
+    for (int i = 0; i < 200; i++) {
+        REQUIRE(session.send(weft::CmdWriteDigital{.pin = 1, .level = i % 2 == 0}));
+        CHECK(session.pendingOutput().size() % 64 != 0);
+        const auto taken = session.pendingOutput().first(session.pendingOutput().size() / 2);
+        board.receive(taken);
+        session.consumeOutput(taken.size());
+    }
+    roundTrip();
+    CHECK(handler.replies.size() == 204);
+    CHECK(board.requestsOfType(WEFT_MSG_WRITE_DIGITAL).size() == 200);
+}
+
 TEST_CASE("The output queue and requests in flight are limited")
 {
     FakeClock clock;

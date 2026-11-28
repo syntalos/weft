@@ -52,6 +52,11 @@ namespace
 // consumed output is only dropped from the front of the queue once it is this large
 constexpr size_t OUTPUT_COMPACT_THRESHOLD = 4096;
 
+// The board's USB controller ends an OUT transfer only on a short packet, and Linux sends no
+// zero-length packet after a full one. Output that ends on a packet boundary would wait on the
+// board until the next write, so it gets a flush byte appended.
+constexpr size_t USB_PACKET_SIZE = 64;
+
 /// a request payload, ready for framing
 struct EncodedRequest {
     WeftMsgType type{WEFT_MSG_NONE};
@@ -254,7 +259,8 @@ public:
 
     Result<RequestId> queue(const EncodedRequest &req, uint64_t tag, PendingRequest extra = {})
     {
-        if (pendingBytes() + WEFT_ENCODED_MAX(req.len) > opts.maxPendingOutput)
+        const size_t maxSize = WEFT_ENCODED_MAX(req.len);
+        if (pendingBytes() + maxSize + 1 > opts.maxPendingOutput)
             return std::unexpected(
                 makeError(ErrorKind::QueueFull, "The board does not take data fast enough (output queue is full)"));
         if (inFlight >= pending.size())
@@ -271,7 +277,6 @@ public:
             outOff = 0;
         }
         const size_t oldSize = out.size();
-        const size_t maxSize = WEFT_ENCODED_MAX(req.len);
         out.resize(oldSize + maxSize);
         const size_t n = weft_frame_encode(
             reinterpret_cast<uint8_t *>(out.data() + oldSize),
@@ -281,6 +286,9 @@ public:
             req.payload.data(),
             req.len);
         out.resize(oldSize + n);
+        // append a no-op zero byte, so the output never ends on a full USB packet
+        if (pendingBytes() % USB_PACKET_SIZE == 0)
+            out.push_back(std::byte{0});
 
         extra.active = true;
         extra.type = req.type;
