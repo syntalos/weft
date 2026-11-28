@@ -67,6 +67,8 @@ public:
     bool hasOutput() const;
     std::vector<std::byte> takeOutput();
     size_t readOutput(std::span<std::byte> buffer);
+    /** Bytes up to the end of the first complete frame in the output, 0 if there is none. */
+    size_t firstFrameSize() const;
 
     uint64_t deviceNowUs() const;
 

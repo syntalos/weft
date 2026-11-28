@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+#include <algorithm>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
@@ -137,16 +139,94 @@ TEST_CASE_METHOD(Fixture, "validate() catches configurations the board can not d
         "GPIO 27 is streamed as analog input");
 }
 
+namespace
+{
+
+/// passes one frame per read, and holds back all board output for delayUs after ping latePing (counting from 0)
+class LatePongTransport : public weft::Transport
+{
+public:
+    static constexpr int64_t LATENCY_US = 400;
+
+    LatePongTransport(FakeBoard &board, FakeClock &clock, size_t latePing, int64_t delayUs)
+        : m_board(board),
+          m_clock(clock),
+          m_latePing(latePing),
+          m_delayUs(delayUs)
+    {
+    }
+
+    weft::Result<size_t> write(std::span<const std::byte> data, std::chrono::milliseconds) override
+    {
+        m_clock.advance(LATENCY_US / 2);
+        m_board.receive(data);
+        if (m_holdUntilUs == 0 && m_board.requestsOfType(WEFT_MSG_PING).size() == m_latePing + 1)
+            m_holdUntilUs = m_clock.now + m_delayUs;
+        return data.size();
+    }
+
+    weft::Result<size_t> read(std::span<std::byte> buffer, std::chrono::milliseconds timeout) override
+    {
+        const size_t frameSize = m_board.firstFrameSize();
+        if (m_clock.now < m_holdUntilUs || frameSize == 0) {
+            m_clock.advance(std::chrono::duration_cast<std::chrono::microseconds>(timeout).count());
+            return 0;
+        }
+        m_clock.advance(LATENCY_US / 2);
+        return m_board.readOutput(buffer.first(std::min(frameSize, buffer.size())));
+    }
+
+private:
+    FakeBoard &m_board;
+    FakeClock &m_clock;
+    size_t m_latePing;
+    int64_t m_delayUs;
+    int64_t m_holdUntilUs{0};
+};
+
+} // namespace
+
+TEST_CASE("calibrateClock() keeps pings and pongs paired after a late pong")
+{
+    constexpr unsigned PINGS = 24;
+    FakeClock clock;
+    FakeBoard fake{clock};
+    // the pong of ping 8 (counting from 0) comes after the ping timeout, together with the pong of ping 9
+    LatePongTransport transport{fake, clock, 8, 150'000};
+    RecordingHandler handler;
+    weft::Board board{transport, handler, weft::SessionOptions{.hostClock = clock.hostClock()}};
+    REQUIRE(board.connect());
+
+    const auto accepted = board.calibrateClock(PINGS);
+    REQUIRE(accepted.has_value());
+    // the late pongs of pings 8 and 9, and the pong read after them, are rejected as congested
+    CHECK(*accepted >= PINGS - 3);
+    CHECK(board.session().requestsInFlight() == 0);
+}
+
 TEST_CASE_METHOD(Fixture, "calibrateClock() estimates the device clock offset")
 {
     REQUIRE(board.connect());
     const auto accepted = board.calibrateClock(16);
-    CHECK(accepted >= 13); // the first three seed the filter, everything else should pass
+    REQUIRE(accepted.has_value());
+    CHECK(*accepted >= 13); // the first three seed the filter, everything else should pass
     const auto &filter = board.session().clockFilter();
     REQUIRE(filter.hasEstimate());
     CHECK(std::abs(filter.offsetUs() - 5'000'000) <= 2);
-    CHECK(handler.clockSamples.size() == accepted);
+    CHECK(handler.clockSamples.size() == *accepted);
     CHECK(board.session().requestsInFlight() == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "calibrateClock() fails without a clock estimate")
+{
+    REQUIRE(board.connect());
+    fake.silent = true;
+    const auto r = board.calibrateClock(4);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().kind == weft::ErrorKind::Timeout);
+
+    transport.disconnected = true;
+    CHECK(board.calibrateClock(4).error().kind == weft::ErrorKind::Disconnected);
 }
 
 TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is not lost")

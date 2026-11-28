@@ -91,10 +91,12 @@ public:
     Result<void> configure(const BoardConfig &config);
 
     /**
-     * Exchange a burst of pings, so the clock offset is known before streaming starts.
-     * @return The number of exchanges that passed the congestion filter.
+     * Exchange @p exchanges pings one after another, so the clock estimate is ready before
+     * streaming starts. Fails on transport errors, and with ErrorKind::Timeout if the session
+     * has no clock estimate afterwards.
+     * @return The number of exchanges that were accepted for the clock estimate.
      */
-    unsigned calibrateClock(unsigned exchanges = 48);
+    Result<unsigned> calibrateClock(unsigned exchanges = 48);
 
     /**
      * Run Session::service(), write pending output, then wait at most @p timeout for input

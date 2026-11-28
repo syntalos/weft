@@ -324,34 +324,35 @@ Result<void> Board::configure(const BoardConfig &config)
     return {};
 }
 
-unsigned Board::calibrateClock(unsigned exchanges)
+Result<unsigned> Board::calibrateClock(unsigned exchanges)
 {
     const auto &filter = d->session.clockFilter();
     unsigned accepted = 0;
     for (unsigned i = 0; i < exchanges; i++) {
-        const size_t seenBefore = filter.acceptedCount() + filter.rejectedCount();
         const size_t acceptedBefore = filter.acceptedCount();
         const auto id = d->session.sendPing();
         if (!id)
-            break;
+            return std::unexpected(id.error());
 
-        bool failed = false;
-        const int64_t deadline = d->deadlineIn(PING_TIMEOUT);
-        while (filter.acceptedCount() + filter.rejectedCount() == seenBefore && d->session.hostNowUs() < deadline) {
-            if (!d->pump(d->handler, deadline)) {
-                failed = true;
-                break;
-            }
-        }
+        // wait for the PONG to this ping, which lowers requestsInFlight() (a late PONG to a cancelled ping does not)
+        const size_t inFlight = d->session.requestsInFlight();
+        const auto done = d->pumpUntil(d->handler, d->deadlineIn(PING_TIMEOUT), [&] {
+            return d->session.requestsInFlight() < inFlight;
+        });
         d->session.cancel(*id);
-        if (failed)
-            break;
+        if (!done)
+            return std::unexpected(done.error());
         if (filter.acceptedCount() > acceptedBefore)
             accepted++;
 
         // sleep to spread the pings over the 1 ms USB frame, whole-millisecond read() timeouts are too coarse for that
         std::this_thread::sleep_for(PING_SPACING_MIN + detail::pingPhase(i));
     }
+
+    if (!filter.hasEstimate())
+        return std::unexpected(makeError(
+            ErrorKind::Timeout,
+            std::format("Unable to estimate the board's clock: {} of {} pings passed", accepted, exchanges)));
     return accepted;
 }
 

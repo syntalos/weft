@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <iterator>
 
 #include "weft-adc.h"
 
@@ -68,6 +69,17 @@ size_t FakeBoard::readOutput(std::span<std::byte> buffer)
     std::copy_n(m_out.begin(), n, buffer.begin());
     m_out.erase(m_out.begin(), m_out.begin() + static_cast<std::ptrdiff_t>(n));
     return n;
+}
+
+size_t FakeBoard::firstFrameSize() const
+{
+    const auto body = std::ranges::find_if(m_out, [](std::byte b) {
+        return b != std::byte{0};
+    });
+    const auto end = std::ranges::find(body, m_out.end(), std::byte{0});
+    if (end == m_out.end())
+        return 0;
+    return static_cast<size_t>(std::distance(m_out.begin(), end)) + 1;
 }
 
 uint64_t FakeBoard::deviceNowUs() const
