@@ -321,15 +321,16 @@ weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t para
         /* let the pull settle before taking the reference level */
         busy_wait_us(20);
 
+        /* enable the edge IRQ before taking the reference level, so no edge falls in between */
         const uint32_t irq_state = save_and_disable_interrupts();
         p->mode = mode;
         p->flags = flags;
         p->debounce_us = param;
-        p->level = gpio_get(pin) ? 1 : 0;
-        restore_interrupts(irq_state);
-
         if (flags & (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING))
             gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
+        p->level = wf_read_level(pin);
+        restore_interrupts(irq_state);
+
         /* without reporting, weft_pins_emit_initial_snapshots() queues the snapshot once the digital stream starts */
         if ((flags & WEFT_PINF_REPORT_INITIAL) && g_reporting)
             wf_ring_push(pin, p->level, WEFT_EVF_SNAPSHOT, time_us_64());
@@ -405,11 +406,17 @@ weft_pins_set_reporting(bool enabled)
 void
 weft_pins_emit_initial_snapshots(void)
 {
-    const uint64_t now = time_us_64();
     for (uint pin = 0; pin < NUM_BANK0_GPIOS; pin++) {
         const WeftPinState *p = &g_pins[pin];
-        if (wf_mode_is_input(p->mode) && (p->flags & WEFT_PINF_REPORT_INITIAL))
-            wf_ring_push(pin, wf_read_level(pin), WEFT_EVF_SNAPSHOT, now);
+        if (!wf_mode_is_input(p->mode) || !(p->flags & WEFT_PINF_REPORT_INITIAL))
+            continue;
+
+        /* reporting is on already, so keep the edge IRQ from queueing an edge of this pin before its snapshot */
+        const uint32_t irq_state = save_and_disable_interrupts();
+        /* p->level is only current while the edge IRQ is enabled, otherwise read the pad */
+        const bool tracked = (p->flags & (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING)) != 0;
+        wf_ring_push(pin, tracked ? p->level : wf_read_level(pin), WEFT_EVF_SNAPSHOT, time_us_64());
+        restore_interrupts(irq_state);
     }
 }
 
