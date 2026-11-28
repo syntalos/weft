@@ -18,10 +18,10 @@ namespace weft
  * One accepted ping/pong exchange.
  */
 struct ClockSample {
-    int64_t hostMidUs{0}; /// (t1 + t4) / 2
-    int64_t devMidUs{0};  /// (t_rx + t_tx) / 2
-    int64_t rttUs{0};     /// round trip without the device turnaround
-    int64_t offsetUs{0};  /// devMidUs - hostMidUs
+    int64_t hostMidUs{0}; ///< (t1 + t4) / 2
+    int64_t devMidUs{0};  ///< (t_rx + t_tx) / 2
+    int64_t rttUs{0};     ///< round trip without the device turnaround
+    int64_t offsetUs{0};  ///< devMidUs - hostMidUs
 };
 
 /**

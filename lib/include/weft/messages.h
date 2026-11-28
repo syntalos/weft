@@ -15,7 +15,7 @@
 
 #include "types.h"
 
-/**
+/*
  * Typed messages: requests to the board, its replies, and what it sends on its own.
  *
  * Device timestamps (tDevUs, execAtUs) are microseconds since the board booted.
@@ -46,43 +46,43 @@ struct CmdRebootBootsel {};
 struct CmdSetPinMode {
     uint8_t pin{0};
     PinMode mode{PinMode::Unused};
-    Edges edges{Edges::Both};  /// inputs: edges to report
-    bool reportInitial{false}; /// inputs: report the level right after configuration
-    uint32_t debounceUs{0};    /// inputs: ignore edges this long after a reported one
-    uint32_t pwmFreqHz{0};     /// PWM: frequency, 0 = 1 kHz
+    Edges edges{Edges::Both};  ///< inputs: edges to report
+    bool reportInitial{false}; ///< inputs: report the level right after configuration
+    uint32_t debounceUs{0};    ///< inputs: ignore edges this long after a reported one
+    uint32_t pwmFreqHz{0};     ///< PWM: frequency, 0 = 1 kHz
 };
 
 /// Configure the ADC stream. The pins of all selected channels become analog inputs.
 struct CmdSetAdc {
     uint16_t channelMask{0};
-    uint32_t periodNs{0};     /// per-channel sampling period
-    uint16_t blockSamples{0}; /// samples per block, 0 = about 10 ms worth
+    uint32_t periodNs{0};     ///< per-channel sampling period
+    uint16_t blockSamples{0}; ///< samples per block, 0 = about 10 ms worth
 };
 
 struct CmdWriteDigital {
     uint8_t pin{0};
     bool level{false};
-    uint64_t execAtUs{0}; /// device time to execute at, 0 = right away
+    uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
 };
 
 struct CmdWritePwm {
     uint8_t pin{0};
-    uint16_t duty{0};     /// 0..65535
-    uint32_t freqHz{0};   /// new frequency for the pin's PWM slice, 0 = keep
-    uint64_t execAtUs{0}; /// device time to execute at, 0 = right away
+    uint16_t duty{0};     ///< 0..65535
+    uint32_t freqHz{0};   ///< new frequency for the pin's PWM slice, 0 = keep
+    uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
 };
 
 /// A pulse on a pin with a running pulse extends it.
 struct CmdPulseDigital {
     uint8_t pin{0};
-    bool level{true}; /// level during the pulse; the inverse is restored afterwards
+    bool level{true}; ///< level during the pulse; the inverse is restored afterwards
     uint32_t durationUs{0};
     uint64_t execAtUs{0};
 };
 
 struct CmdPulsePwm {
     uint8_t pin{0};
-    uint16_t duty{0}; /// duty during the pulse; the previous one is restored afterwards
+    uint16_t duty{0}; ///< duty during the pulse; the previous one is restored afterwards
     uint32_t durationUs{0};
     uint64_t execAtUs{0};
 };
@@ -154,7 +154,7 @@ using ReplyValue = std::variant<Ack, BoardInfo, AnalogValue, DigitalValue>;
 struct Reply {
     RequestId id{};
     MessageType request{MessageType::None};
-    uint64_t tag{0}; /// as passed to Session::send()
+    uint64_t tag{0}; ///< as passed to Session::send()
     Result<ReplyValue> result{};
 };
 
@@ -165,8 +165,8 @@ struct Reply {
 struct DigitalEvent {
     uint8_t pin{0};
     bool level{false};
-    bool snapshot{false};   /// a level snapshot (e.g. the initial state), not an edge
-    bool lostBefore{false}; /// events were lost right before this one
+    bool snapshot{false};   ///< a level snapshot (e.g. the initial state), not an edge
+    bool lostBefore{false}; ///< events were lost right before this one
     uint64_t tDevUs{0};
 };
 
@@ -180,10 +180,10 @@ struct AdcBlock {
     uint16_t channelMask{0};
     unsigned channelCount{0};
     size_t rowCount{0};
-    uint64_t tFirstUs{0};      /// device time of the first row
-    uint32_t periodNs{0};      /// per-channel period as reported by the board
-    uint64_t periodTicks{0};   /// exact period, if the session configured the ADC itself (0 otherwise)
-    uint16_t droppedBefore{0}; /// blocks the board dropped since the previous one
+    uint64_t tFirstUs{0};      ///< device time of the first row
+    uint32_t periodNs{0};      ///< per-channel period as reported by the board
+    uint64_t periodTicks{0};   ///< exact period, if the session configured the ADC itself (0 otherwise)
+    uint16_t droppedBefore{0}; ///< blocks the board dropped since the previous one
     std::span<const std::byte> samples{};
 
     uint16_t sample(size_t row, unsigned column) const

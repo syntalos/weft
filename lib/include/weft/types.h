@@ -13,7 +13,7 @@
 #include <string>
 #include <string_view>
 
-/**
+/*
  * Basic types of the Weft host library.
  *
  * The values of all enums are the wire values from protocol/weft-protocol.h. The C header
@@ -134,20 +134,20 @@ enum class LogLevel : uint8_t {
  * What kind of failure an Error describes.
  */
 enum class ErrorKind : uint8_t {
-    Io,              /// reading from or writing to the port failed
-    Disconnected,    /// the board went away
-    Timeout,         /// the board did not answer in time
-    Rejected,        /// the board answered with NACK, see Error::deviceError
-    BadReply,        /// the board sent a reply that does not fit the request
-    Incompatible,    /// the board speaks a different major protocol version
-    QueueFull,       /// too much output queued, or too many requests in flight
-    InvalidArgument, /// the request can not be valid on this board
+    Io,              ///< reading from or writing to the port failed
+    Disconnected,    ///< the board went away
+    Timeout,         ///< the board did not answer in time
+    Rejected,        ///< the board answered with NACK, see Error::deviceError
+    BadReply,        ///< the board sent a reply that does not fit the request
+    Incompatible,    ///< the board speaks a different major protocol version
+    QueueFull,       ///< too much output queued, or too many requests in flight
+    InvalidArgument, ///< invalid request or argument, caught before anything was sent
 };
 
 struct Error {
     ErrorKind kind{ErrorKind::Io};
-    DeviceError deviceError{DeviceError::Ok}; /// only set if kind is Rejected
-    std::string message{};                    /// human-readable, in English
+    DeviceError deviceError{DeviceError::Ok}; ///< only set if kind is Rejected
+    std::string message{};                    ///< human-readable, in English
 };
 
 template<typename T>
@@ -163,18 +163,18 @@ struct BoardInfo {
     uint8_t fwMinor{0};
     uint8_t fwPatch{0};
     Chip chip{Chip::Unknown};
-    std::string boardName{}; /// e.g. "pico2"
+    std::string boardName{}; ///< e.g. "pico2"
     std::array<uint8_t, 8> uniqueId{};
     uint32_t sysClockHz{0};
 
     unsigned gpioCount{0};
-    uint64_t reservedPinMask{0}; /// pins the firmware refuses to configure
+    uint64_t reservedPinMask{0}; ///< pins the board refuses to configure
     unsigned pwmSlices{0};
     unsigned maxPayload{0};
 
-    unsigned adcBasePin{0};        /// GPIO of ADC channel 0
-    unsigned adcChannelCount{0};   /// all channels, including internal ones like the temperature sensor
-    uint16_t adcExtChannelMask{0}; /// channels on configurable pins, usable as analog inputs and for streaming
+    unsigned adcBasePin{0};        ///< GPIO of ADC channel 0
+    unsigned adcChannelCount{0};   ///< all channels, including internal ones like the temperature sensor
+    uint16_t adcExtChannelMask{0}; ///< channels on configurable pins, usable as analog inputs and for streaming
 
     /** The unique ID as upper-case hex string, which is also the USB serial number. */
     std::string serialNumber() const;
@@ -201,8 +201,8 @@ struct BoardInfo {
  * exactly on the period the hardware produces.
  */
 struct AdcTiming {
-    uint32_t periodNs{0};    /// per-channel period, rounded to whole nanoseconds
-    uint64_t periodTicks{0}; /// exact per-channel period in 1/12288 µs (1/256 ADC clock cycle)
+    uint32_t periodNs{0};    ///< per-channel period, rounded to whole nanoseconds
+    uint64_t periodTicks{0}; ///< exact per-channel period in 1/12288 µs (1/256 ADC clock cycle)
 
     double rateHz() const;
 

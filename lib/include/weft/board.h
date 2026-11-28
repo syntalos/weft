@@ -23,8 +23,8 @@ namespace weft
  * Everything to set up on a board before streaming.
  */
 struct BoardConfig {
-    std::vector<CmdSetPinMode> pins{}; /// applied in this order
-    std::optional<CmdSetAdc> adc{};    /// applied after the pins
+    std::vector<CmdSetPinMode> pins{}; ///< applied in this order
+    std::optional<CmdSetAdc> adc{};    ///< applied after the pins
 };
 
 /**

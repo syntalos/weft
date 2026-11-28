@@ -53,10 +53,10 @@ public:
     };
 
     WeftMsgIdentReply ident{};
-    bool silent{false};           /// ignore all requests
-    std::set<uint8_t> rejectPins; /// SET_PIN_MODE on these is rejected with BAD_PIN
+    bool silent{false};           ///< ignore all requests
+    std::set<uint8_t> rejectPins; ///< SET_PIN_MODE on these is rejected with BAD_PIN
     std::map<uint8_t, bool> levels;
-    std::vector<Request> requests; /// everything received, in order
+    std::vector<Request> requests; ///< everything received, in order
 
     /** Decode bytes the host wrote, and answer each complete request unless silent is set. */
     void receive(std::span<const std::byte> data);
@@ -120,7 +120,7 @@ class RecordingHandler : public weft::SessionHandler
 {
 public:
     struct Block {
-        weft::AdcBlock info; /// samples is not valid anymore, use the copy
+        weft::AdcBlock info; ///< samples is not valid anymore, use the copy
         std::vector<std::vector<uint16_t>> rows;
         std::vector<uint64_t> rowTimes;
     };

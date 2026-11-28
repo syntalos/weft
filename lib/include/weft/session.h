@@ -33,8 +33,8 @@ using HostClock = std::function<int64_t()>;
 
 struct SessionOptions {
     HostClock hostClock{steadyClockUs};
-    size_t clockWindow{64};              /// accepted ping exchanges the clock offset is estimated from
-    size_t maxPendingOutput{256 * 1024}; /// send() fails once this many bytes wait to be written
+    size_t clockWindow{64};              ///< accepted ping exchanges the clock offset is estimated from
+    size_t maxPendingOutput{256 * 1024}; ///< send() fails once this many bytes wait to be written
 };
 
 /**
@@ -44,13 +44,13 @@ struct SessionStats {
     uint64_t framesReceived{0};
     uint64_t crcErrors{0};
     uint64_t framingErrors{0};
-    uint64_t malformedMessages{0}; /// valid frames of an unknown type or with an unexpected payload
-    uint64_t unmatchedReplies{0};  /// replies to requests that are not (or no longer) waiting
+    uint64_t malformedMessages{0}; ///< valid frames of an unknown type or with an unexpected payload
+    uint64_t unmatchedReplies{0};  ///< replies to requests that are not (or no longer) waiting
 
     uint64_t digitalEvents{0};
-    uint64_t lostDigitalEvents{0}; /// as reported by the board (EVENT_OVERFLOW)
+    uint64_t lostDigitalEvents{0}; ///< as reported by the board (EVENT_OVERFLOW)
     uint64_t adcBlocks{0};
-    uint64_t droppedAdcBlocks{0}; /// as reported by the board
+    uint64_t droppedAdcBlocks{0}; ///< as reported by the board
 };
 
 /**
