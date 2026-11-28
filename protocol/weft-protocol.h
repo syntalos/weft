@@ -35,6 +35,10 @@
  * like RESET does. Outside a session, opening or closing the port has no effect (e.g. when other
  * programs probe it).
  *
+ * Unused pins are in their power-up state (input with the chip's default pull-down), and DOUT
+ * and PWM pins start low, so output lines idle low. RESET and the reset on DTR drop return all
+ * pins to the unused state.
+ *
  * Device timestamps (t_*_us, exec_at_us) are microseconds since boot, from the 1 MHz hardware
  * timer (crystal-derived).
  */
@@ -127,7 +131,7 @@ typedef enum {
 } WeftError;
 
 typedef enum {
-    WEFT_PIN_UNUSED = 0,
+    WEFT_PIN_UNUSED = 0,       /* power-up state, input with the default pull-down */
     WEFT_PIN_DIN = 1,          /* digital input, no pull */
     WEFT_PIN_DIN_PULLUP = 2,   /* digital input with pull-up */
     WEFT_PIN_DIN_PULLDOWN = 3, /* digital input with pull-down */

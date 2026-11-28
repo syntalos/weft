@@ -270,9 +270,15 @@ wf_pin_release(uint pin)
     memset(p, 0, sizeof(*p));
     restore_interrupts(irq_state);
 
+    /* back to the power-up state, pins that were never configured are still in it */
     if (old_mode != WEFT_PIN_UNUSED) {
         gpio_init(pin);
-        gpio_disable_pulls(pin);
+        gpio_pull_down(pin);
+#if PICO_RP2350
+        /* RP2350 pads power up with the input buffer off, and with the buffer on, a pin that was
+         * driven high can stay latched at ~2 V despite the pull-down (erratum RP2350-E9) */
+        gpio_set_input_enabled(pin, false);
+#endif
     }
 }
 
