@@ -24,7 +24,10 @@ WeftError weft_outputs_check_pwm(uint pin, uint32_t freq_hz);
 /** Set up @p pin as PWM output at 0 % duty. weft_outputs_check_pwm() must have passed. */
 void weft_outputs_configure_pwm(uint pin, uint32_t freq_hz);
 
-/** Cancel pending pulses / scheduled actions on a pin and detach it from PWM. */
+/**
+ * Cancel pulses and scheduled actions of @p pin, and stop its PWM slice if no other PWM pin uses it.
+ * Call it while @p pin still has its old mode, as the PWM cleanup checks weft_pins_get_mode().
+ */
 void weft_outputs_release_pin(uint pin);
 
 WeftError weft_outputs_write_digital(uint pin, uint8_t level, uint64_t exec_at_us);

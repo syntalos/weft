@@ -24,9 +24,9 @@ target_compile_definitions(${WEFT_TARGET} PRIVATE
     WEFT_FW_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     WEFT_FW_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     WEFT_FW_VERSION_PATCH=${PROJECT_VERSION_PATCH}
-    # more headroom for the frame scratch buffers
+    # weft_frame_encode() keeps a ~1 KiB buffer on the stack
     PICO_STACK_SIZE=0x1000
-    # the default alarm pool also holds one pending debounce re-check per input pin
+    # default alarm pool: the ADC timer plus one debounce re-check per input pin
     PICO_TIME_DEFAULT_ALARM_POOL_MAX_TIMERS=64
 )
 
@@ -56,7 +56,7 @@ pico_enable_stdio_uart(${WEFT_TARGET} 0)
 pico_add_extra_outputs(${WEFT_TARGET})
 
 # metadata (visible via `picotool info`)
-pico_set_program_name(${WEFT_TARGET} "Syntalos Weft TRX")
+pico_set_program_name(${WEFT_TARGET} "Syntalos Weft")
 pico_set_program_description(${WEFT_TARGET} "Timestamped low-latency digital/analog I/O for Syntalos")
 pico_set_program_version(${WEFT_TARGET} "${PROJECT_VERSION}")
 pico_set_program_url(${WEFT_TARGET} "https://github.com/syntalos/weft")

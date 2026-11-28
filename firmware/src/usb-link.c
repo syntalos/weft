@@ -6,10 +6,6 @@
 
 #include "usb-link.h"
 
-#include <stdarg.h>
-#include <stdio.h>
-#include <string.h>
-
 #include "pico/time.h"
 #include "tusb.h"
 
@@ -21,7 +17,7 @@
 _Static_assert(WEFT_MAX_FRAME <= CFG_TUD_CDC_TX_BUFSIZE, "the TX FIFO must hold a complete frame");
 
 static uint8_t g_tx_frame[WEFT_MAX_FRAME];
-static uint8_t g_dev_seq = 0;
+static uint8_t g_dev_seq;
 
 /* when we started waiting for the host to make room in the TX FIFO, 0 if not waiting */
 static uint64_t g_tx_wait_since_us = 0;
@@ -118,24 +114,4 @@ weft_usb_link_read(uint8_t *buf, uint32_t cap)
     if (!tud_cdc_available())
         return 0;
     return tud_cdc_read(buf, cap);
-}
-
-void
-weft_usb_link_log(uint8_t level, const char *fmt, ...)
-{
-    uint8_t payload[sizeof(WeftMsgLogHdr) + 120];
-    WeftMsgLogHdr *hdr = (WeftMsgLogHdr *)payload;
-    hdr->level = level;
-
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf((char *)&payload[sizeof(*hdr)], sizeof(payload) - sizeof(*hdr), fmt, ap);
-    va_end(ap);
-    if (n < 0)
-        return;
-    /* vsnprintf returns the untruncated length, and the text is sent without its NUL */
-    if ((size_t)n > sizeof(payload) - sizeof(*hdr) - 1)
-        n = (int)(sizeof(payload) - sizeof(*hdr) - 1);
-
-    weft_usb_link_send_unsolicited(WEFT_MSG_LOG, payload, (uint16_t)(sizeof(*hdr) + n));
 }

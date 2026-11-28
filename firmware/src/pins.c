@@ -30,7 +30,7 @@
 /* GPIO IRQ priority, above the USB controller's (default 0x80) so USB bursts don't delay edge timestamps */
 #define WEFT_GPIO_IRQ_PRIORITY 0x40
 
-/* the on-board LED pin may only be driven, never read */
+/* the on-board LED pin can only be unused or an output (DOUT, PWM) */
 #if defined(PICO_DEFAULT_LED_PIN)
 #define WEFT_PIN_IS_LED(pin) ((pin) == PICO_DEFAULT_LED_PIN)
 #else
@@ -72,13 +72,13 @@ static const uint64_t g_reserved_mask =
 /*
  * Edge event ring.
  *
- * Producers are the GPIO interrupt, the debounce alarms and the main loop (snapshots), the
- * consumer is the main loop. Everything runs on core 0, so disabling interrupts while
- * pushing is enough to keep producers from interleaving.
+ * Producers: GPIO IRQ, debounce alarms and main loop (snapshots). Consumer: main loop.
+ * All of it runs on core 0, so disabling interrupts while pushing is enough.
  */
 #define WEFT_EDGE_RING_SIZE 512u /* power of two */
 #define WEFT_EDGE_RING_MASK (WEFT_EDGE_RING_SIZE - 1)
 
+/* aligned copy of WeftMsgDigitalEvent, for fast stores in the IRQ */
 typedef struct {
     uint64_t t_us;
     uint8_t pin;
@@ -87,11 +87,11 @@ typedef struct {
 } WeftEdgeEvent;
 
 static WeftEdgeEvent g_ring[WEFT_EDGE_RING_SIZE];
-static volatile uint32_t g_ring_head = 0; /* written by producers */
-static volatile uint32_t g_ring_tail = 0; /* written by the consumer */
-static volatile uint32_t g_overflow = 0;
-static volatile bool g_overflow_pending = false; /* flag the next queued event */
-static volatile bool g_reporting = false;
+static volatile uint32_t g_ring_head; /* written by producers */
+static volatile uint32_t g_ring_tail; /* written by the consumer */
+static volatile uint32_t g_overflow;
+static volatile bool g_overflow_pending; /* set WEFT_EVF_OVERFLOW_BEFORE on the next queued event */
+static volatile bool g_reporting;
 
 static inline void
 wf_ring_push(uint pin, uint8_t level, WeftEventFlags flags, uint64_t t_us)
@@ -197,8 +197,8 @@ __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
     /* read the pad level, as @events can have both edges set after a fast glitch */
     const uint8_t level = gpio_get(gpio) ? 1 : 0;
     if (p->recheck_pending) {
-        /* the lockout has passed, but its re-check did not run yet: the input must have
-         * been at the opposite of the current level since the last ignored edge */
+        /* the lockout is over but wf_debounce_recheck_cb() has not run yet, so the input sat at
+         * !level from the last ignored edge until now */
         wf_recheck_cancel(p);
         wf_input_settle(gpio, p, !level);
     }
@@ -212,12 +212,6 @@ __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
 void
 weft_pins_init(void)
 {
-    memset(g_pins, 0, sizeof(g_pins));
-    g_ring_head = g_ring_tail = 0;
-    g_overflow = 0;
-    g_overflow_pending = false;
-    g_reporting = false;
-
     gpio_set_irq_callback(wf_gpio_irq_handler);
     irq_set_priority(IO_IRQ_BANK0, WEFT_GPIO_IRQ_PRIORITY);
     irq_set_enabled(IO_IRQ_BANK0, true);
@@ -270,7 +264,7 @@ wf_pin_release(uint pin)
     }
 }
 
-/* everything that can make weft_pins_set_mode() fail, checked before the pin is touched */
+/* all failure checks of weft_pins_set_mode(), run before the pin is touched */
 static WeftError
 wf_check_mode(uint pin, WeftPinMode mode, uint32_t param)
 {

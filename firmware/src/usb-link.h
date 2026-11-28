@@ -39,7 +39,4 @@ void weft_usb_link_clear_tx(void);
 /** Read up to @p cap received bytes into @p buf and return how many were read. */
 uint32_t weft_usb_link_read(uint8_t *buf, uint32_t cap);
 
-/** Send a text log message to the host (printf-style, truncated to ~120 chars). */
-void weft_usb_link_log(uint8_t level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-
 #endif /* WEFT_USB_LINK_H */

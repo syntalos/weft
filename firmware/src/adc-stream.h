@@ -26,8 +26,6 @@ uint16_t weft_adc_ext_channel_mask(void);
  */
 WeftError weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples);
 
-bool weft_adc_stream_configured(void);
-
 WeftError weft_adc_stream_start(void);
 void weft_adc_stream_stop(void);
 

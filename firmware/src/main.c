@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MPL-2.0
  *
  * Weft firmware for Raspberry Pi Pico (RP2040 / RP2350): timestamped,
- * low-latency digital and analog I/O for Syntalos over USB CDC.
+ * low-latency digital and analog I/O over USB CDC.
  */
 
 #include <string.h>
@@ -23,11 +23,6 @@
 #include "pins.h"
 #include "usb-link.h"
 #include "weft-frame.h"
-#include "weft-version.h"
-
-#ifndef PICO_BOARD
-#define PICO_BOARD "unknown"
-#endif
 
 #define WEFT_WATCHDOG_TIMEOUT_MS 3000
 #define WEFT_MAX_EVENTS_PER_LOOP 32
@@ -35,12 +30,12 @@
 static WeftDecoder g_decoder;
 
 /* active streams, a session is open while g_streams != 0 */
-static WeftStreamMask g_streams = 0;
+static WeftStreamMask g_streams;
 
 /* stream data that could not be sent yet, because the host did not read */
-static uint32_t g_lost_events = 0;
+static uint32_t g_lost_events;
 static uint8_t g_adc_payload[WEFT_MAX_PAYLOAD];
-static uint16_t g_adc_payload_len = 0;
+static uint16_t g_adc_payload_len;
 
 static void
 wf_reset_all(void)
@@ -382,8 +377,7 @@ main(void)
         if (was_connected && !connected) {
             weft_usb_link_clear_tx();
             weft_decoder_init(&g_decoder);
-            /* the active host went away: return to a safe, quiet state; other programs
-             * closing the port outside a session change nothing */
+            /* reset only if a session was running, so programs that just probe the port leave the pins alone */
             if (g_streams != 0)
                 wf_reset_all();
         }

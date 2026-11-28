@@ -29,8 +29,6 @@
  * THE SOFTWARE.
  */
 
-#include <string.h>
-
 #include "pico/unique_id.h"
 #include "pico/usb_reset_interface.h"
 #include "tusb.h"
@@ -127,7 +125,7 @@ tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 #define WEFT_DESC_STR_MAX 32
     static uint16_t desc_str[WEFT_DESC_STR_MAX];
 
-    /* Assign the SN using the unique flash id */
+    /* serial number is the board's unique ID */
     if (!usbd_serial_str[0])
         pico_get_unique_board_id_string(usbd_serial_str, sizeof(usbd_serial_str));
 

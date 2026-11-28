@@ -13,20 +13,15 @@
 
 #define CFG_TUD_ENDPOINT0_SIZE 64
 
-#define CFG_TUD_CDC    1
-#define CFG_TUD_MSC    0
-#define CFG_TUD_HID    0
-#define CFG_TUD_MIDI   0
-#define CFG_TUD_VENDOR 0
+#define CFG_TUD_CDC 1
 
 /*
- * Large TX FIFO so that a full ADC block (up to ~1 KiB) never stalls the main loop
- * waiting for the host.
- * Each flush moves at most one endpoint buffer into a USB transfer, and the next one
- * needs another pass through the main loop. With a single 64-byte packet per transfer
- * that limits throughput to ~250 KiB/s; larger transfers are split into packets by the
- * USB interrupt, so the main loop no longer matters. Short host commands still complete
- * an OUT transfer immediately.
+ * The TX FIFO holds several complete frames (ADC blocks are up to ~1 KiB).
+ * With a 1 KiB endpoint buffer, one flush hands up to 1 KiB to the USB IRQ, which splits it into
+ * packets. With 64 bytes, every packet would need a main loop pass (~250 KiB/s at most).
+ * OUT transfers use the same buffer size and only end early on a short packet, so a host write
+ * that ends on a full 64-byte packet is not seen until the host writes again, unless it fills
+ * the 1 KiB. libweft avoids such writes by appending a flush byte.
  */
 #define CFG_TUD_CDC_RX_BUFSIZE 2048
 #define CFG_TUD_CDC_TX_BUFSIZE 4096

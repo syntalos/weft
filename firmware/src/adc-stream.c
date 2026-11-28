@@ -11,12 +11,11 @@
  *  - Timer mode (slow rates, below the ADC divider's range): a hardware alarm samples
  *    all channels once per row.
  *
- * Sample rows are timestamped as t0 + row_index * period, computed exactly from the
- * hardware's period (see weft-adc.h), so timestamps do not drift on long recordings.
+ * Row timestamps are t0 + row * period in exact divider ticks (see weft-adc.h), so they do not drift.
  *
- * While the main loop sends one buffer, the hardware fills the other one. When a buffer
- * completes before the main loop took the previous one, that previous block is dropped,
- * since the hardware is overwriting it from then on.
+ * The hardware fills one buffer while the main loop copies out the other. If a buffer completes
+ * while the other one still holds an untaken block, that older block is dropped, since the
+ * hardware refills its buffer next.
  */
 
 #include "adc-stream.h"
@@ -39,31 +38,31 @@
 #define WEFT_DMA_MIN_BLOCK_ROWS 8  /* keeps the DMA interrupt rate sane at very high rates */
 
 /* configuration */
-static bool g_configured = false;
+static bool g_configured;
 static WeftAdcTiming g_timing;
-static uint16_t g_mask = 0;
+static uint16_t g_mask;
 static uint8_t g_channels[NUM_ADC_CHANNELS]; /* ascending channel numbers in the mask */
-static uint8_t g_nchan = 0;
-static uint16_t g_block_samples = 0;
-static uint16_t g_rows_per_block = 0;
+static uint8_t g_nchan;
+static uint16_t g_block_samples;
+static uint16_t g_rows_per_block;
 
 /* acquisition state, shared with the DMA / timer interrupt */
-static volatile bool g_running = false;
+static volatile bool g_running;
 static uint16_t g_buf[2][WEFT_ADC_MAX_BLOCK_SAMPLES];
 static volatile bool g_ready[2];         /* buffer holds a complete, untaken block */
 static volatile uint32_t g_block_idx[2]; /* index of the block in each buffer */
 static volatile uint32_t g_next_block_idx = 0;
-static volatile uint16_t g_dropped = 0; /* blocks dropped since the last one taken */
-static uint64_t g_t0_us = 0;            /* device time of row 0 */
+static volatile uint16_t g_dropped; /* blocks dropped since the last one taken */
+static uint64_t g_t0_us;            /* device time of row 0 */
 
 static int g_dma_ch[2] = {-1, -1};
-static alarm_id_t g_timer_alarm = 0;
-static uint g_timer_buf = 0;
-static uint16_t g_timer_pos = 0;
+static alarm_id_t g_timer_alarm;
+static uint g_timer_buf;
+static uint16_t g_timer_pos;
 
 /* most recent streamed value per channel, for single reads while streaming */
 static uint16_t g_last_value[NUM_ADC_CHANNELS];
-static uint64_t g_last_value_t = 0; /* 0 = no block taken yet */
+static uint64_t g_last_value_t; /* 0 = no block taken yet */
 
 /* mark buffer @i complete, the hardware refills the other one from now on (IRQ context) */
 static void
@@ -116,10 +115,8 @@ wf_dma_mode_start(void)
     }
     irq_set_enabled(DMA_IRQ_0, true);
 
-    adc_run(false);
-    adc_fifo_drain();
     adc_set_round_robin(g_mask);
-    /* round robin starts at the selected input, which keeps the blocks channel-aligned */
+    /* round robin starts at the selected input, so each block starts with the lowest channel */
     adc_select_input(g_channels[0]);
     adc_hw->div = g_timing.div_reg;
     adc_fifo_setup(true, true, 1, false, false);
@@ -170,7 +167,7 @@ wf_timer_sample_cb(alarm_id_t id, void *user_data)
         g_timer_pos = 0;
     }
 
-    /* negative: reschedule relative to the previous scheduled time, so the period does not drift */
+    /* a negative value reschedules relative to the previous target time, so the period does not drift */
     return -(int64_t)g_timing.period_us;
 }
 
@@ -179,8 +176,6 @@ wf_timer_mode_start(void)
 {
     g_timer_buf = 0;
     g_timer_pos = 0;
-    adc_run(false);
-    adc_set_round_robin(0);
 
     g_t0_us = time_us_64() + g_timing.period_us;
     g_timer_alarm = add_alarm_at(from_us_since_boot(g_t0_us), wf_timer_sample_cb, NULL, true);
@@ -211,16 +206,9 @@ weft_adc_stream_init(void)
 uint16_t
 weft_adc_ext_channel_mask(void)
 {
-    /* all channels except the temperature sensor are wired to GPIOs, but the board may use
-     * some of those pins itself (e.g. GPIO 29 senses VSYS on the Pico boards) */
+    /* GPIO channels minus weft_pins_reserved_mask(), e.g. GPIO 29 (VSYS on the Pico) */
     const uint16_t gpio_channels = (uint16_t)((1u << WEFT_ADC_TEMP_CHANNEL) - 1u);
     return gpio_channels & (uint16_t)~(weft_pins_reserved_mask() >> ADC_BASE_PIN);
-}
-
-bool
-weft_adc_stream_configured(void)
-{
-    return g_configured;
 }
 
 bool
@@ -303,7 +291,6 @@ weft_adc_stream_stop(void)
         wf_dma_mode_stop();
     else
         wf_timer_mode_stop();
-    g_ready[0] = g_ready[1] = false;
 }
 
 void
@@ -311,15 +298,14 @@ weft_adc_stream_reset(void)
 {
     weft_adc_stream_stop();
     g_configured = false;
-    g_mask = 0;
-    g_nchan = 0;
 }
 
 /* true while the hardware writes into buffer @i */
 static bool
 wf_buffer_filling(uint i)
 {
-    /* in timer mode, blocks are switched inside the interrupt, so that cannot be observed */
+    /* chain_to restarts buffer @i in hardware before the IRQ of the other channel drops its block,
+     * timer mode only switches buffers in the alarm callback */
     return g_timing.use_dma && dma_channel_is_busy(g_dma_ch[i]);
 }
 
@@ -338,8 +324,7 @@ weft_adc_stream_take_block(uint8_t *payload)
     uint8_t *data = payload + sizeof(WeftMsgAdcBlockHdr);
     memcpy(data, g_buf[i], data_len);
 
-    /* the hardware may have started overwriting the buffer while we were copying it; then the
-     * block was already counted as dropped */
+    /* if the hardware started refilling g_buf[i] during the memcpy(), wf_block_complete() drops that block */
     uint16_t dropped = 0;
     const uint32_t irq_state = save_and_disable_interrupts();
     const bool intact = g_ready[i] && g_block_idx[i] == block_idx && !wf_buffer_filling(i);
@@ -363,7 +348,7 @@ weft_adc_stream_take_block(uint8_t *payload)
     };
     memcpy(payload, &hdr, sizeof(hdr));
 
-    /* remember the last row for single reads */
+    /* remember the last row for single reads (from the copy, g_buf may be refilled already) */
     const uint8_t *last_row = data + data_len - g_nchan * sizeof(uint16_t);
     for (uint c = 0; c < g_nchan; c++)
         memcpy(&g_last_value[g_channels[c]], last_row + c * sizeof(uint16_t), sizeof(uint16_t));

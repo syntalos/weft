@@ -2,11 +2,6 @@
  * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
  *
  * SPDX-License-Identifier: MPL-2.0
- *
- * Digital outputs and PWM outputs are handled alike: a pin has an output "value", which is
- * its level (0/1) for digital outputs and its duty (0..65535) for PWM outputs. Every command
- * becomes an action (a write or a pulse of a value) that is executed right away, or from an
- * alarm at the requested device time.
  */
 
 #include "outputs.h"
@@ -25,9 +20,14 @@
 /**
  * Digital and PWM outputs: immediate writes, hardware-timed pulses and actions
  * scheduled for a device time.
+ *
+ * Both kinds of outputs are handled alike. A pin has an output "value", its level (0/1) for
+ * digital outputs and its duty (0..65535) for PWM outputs. Every command becomes an action
+ * (a write or a pulse of a value) that is executed right away, or from an alarm at the
+ * requested device time.
  */
 
-/* scheduled actions that may be pending at the same time */
+/* max. number of pending scheduled actions */
 #define WEFT_SCHED_SLOTS 32
 /* alarms for one running pulse per pin plus all scheduled actions */
 #define WEFT_OUTPUT_ALARM_SLOTS (NUM_BANK0_GPIOS + WEFT_SCHED_SLOTS)
@@ -60,8 +60,8 @@ typedef struct {
     alarm_id_t alarm;
 } WeftOutputAction;
 
-/* separate from the SDK default pool, so outputs never run out of alarms because of other users */
-static alarm_pool_t *g_pool = NULL;
+/* own pool, so debounce re-checks and the ADC timer can not use up the output alarms */
+static alarm_pool_t *g_pool;
 static WeftOutputState g_out[NUM_BANK0_GPIOS];
 static WeftSliceState g_slices[NUM_PWM_SLICES];
 static WeftOutputAction g_sched[WEFT_SCHED_SLOTS];
@@ -69,11 +69,7 @@ static WeftOutputAction g_sched[WEFT_SCHED_SLOTS];
 void
 weft_outputs_init(void)
 {
-    memset(g_out, 0, sizeof(g_out));
-    memset(g_slices, 0, sizeof(g_slices));
-    memset(g_sched, 0, sizeof(g_sched));
-    if (g_pool == NULL)
-        g_pool = alarm_pool_create_with_unused_hardware_alarm(WEFT_OUTPUT_ALARM_SLOTS);
+    g_pool = alarm_pool_create_with_unused_hardware_alarm(WEFT_OUTPUT_ALARM_SLOTS);
 }
 
 /*
@@ -132,7 +128,7 @@ wf_slice_apply_timing(uint slice, const WeftSliceTiming *t)
     pwm_set_clkdiv_int_frac4(slice, (uint8_t)(t->div16 >> 4), (uint8_t)(t->div16 & 0xF));
     pwm_set_wrap(slice, t->wrap);
 
-    /* the wrap may have changed, so the duties of all pins on this slice need new levels */
+    /* recompute the levels of all PWM pins on @slice for the new wrap */
     for (uint pin = 0; pin < NUM_BANK0_GPIOS; pin++) {
         if (weft_pins_get_mode(pin) == WEFT_PIN_PWM && wf_slice_of(pin) == slice)
             pwm_set_gpio_level(pin, wf_duty_to_level(g_out[pin].value, t->wrap));
@@ -171,8 +167,6 @@ weft_outputs_check_pwm(uint pin, uint32_t freq_hz)
 void
 weft_outputs_configure_pwm(uint pin, uint32_t freq_hz)
 {
-    if (pin >= NUM_BANK0_GPIOS)
-        return;
     if (freq_hz == 0)
         freq_hz = WEFT_PWM_DEFAULT_FREQ_HZ;
 
@@ -207,18 +201,10 @@ wf_apply_value(uint pin, uint16_t value)
 }
 
 static void
-wf_cancel_alarm_id(alarm_id_t id)
-{
-    /* the SDK does not validate ids, never pass it the error value of a failed add */
-    if (id > 0)
-        alarm_pool_cancel_alarm(g_pool, id);
-}
-
-static void
 wf_cancel_pulse(WeftOutputState *o)
 {
     if (o->pulse_active) {
-        wf_cancel_alarm_id(o->pulse_alarm);
+        alarm_pool_cancel_alarm(g_pool, o->pulse_alarm);
         o->pulse_active = false;
     }
 }
@@ -321,14 +307,11 @@ wf_submit(const WeftOutputAction *a, uint64_t exec_at_us)
 void
 weft_outputs_release_pin(uint pin)
 {
-    if (pin >= NUM_BANK0_GPIOS)
-        return;
-
     const uint32_t irq_state = save_and_disable_interrupts();
     wf_cancel_pulse(&g_out[pin]);
     for (uint i = 0; i < WEFT_SCHED_SLOTS; i++) {
         if (g_sched[i].used && g_sched[i].pin == pin) {
-            wf_cancel_alarm_id(g_sched[i].alarm);
+            alarm_pool_cancel_alarm(g_pool, g_sched[i].alarm);
             g_sched[i].used = false;
         }
     }
@@ -348,7 +331,7 @@ weft_outputs_release_pin(uint pin)
 }
 
 /*
- * Public command entry points
+ * Commands
  */
 
 static WeftError

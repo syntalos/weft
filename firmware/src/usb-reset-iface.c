@@ -4,10 +4,9 @@
  *
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Vendor "reset" interface compatible with picotool (same as the Pico SDK's
- * stdio_usb reset interface), so `picotool load -f` / `picotool reboot -f` can
- * put the board into BOOTSEL mode without touching the button. Based on the
- * Pico SDK's pico_usb_reset/usb_reset.c.
+ * picotool-compatible vendor reset interface, so `picotool load -f` and `picotool reboot -f`
+ * work without pressing BOOTSEL. Adapted from the Pico SDK's pico_stdio_usb/reset_interface.c,
+ * which is only built together with stdio_usb.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are met:
@@ -97,6 +96,7 @@ wf_resetd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
             active_low = (request->wValue & (1u << 7)) != 0;
         }
         rom_reset_usb_boot_extra(gpio, request->wValue & 0x3u, active_low);
+        /* does not return */
     }
     if (request->bRequest == RESET_REQUEST_FLASH) {
         watchdog_reboot(0, 0, 100);
