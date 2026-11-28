@@ -217,9 +217,14 @@ typedef struct WEFT_PACKED {
  * rejected with BAD_RATE, as are periods the ADC can not do at all.
  */
 typedef struct WEFT_PACKED {
-    uint16_t channel_mask;  /* channels to sample, a subset of adc_ext_channel_mask */
-    uint16_t block_samples; /* samples per block (all channels), multiple of channel count; 0 = auto */
-    uint32_t period_ns;     /* sampling period per channel in ns */
+    uint16_t channel_mask; /* channels to sample, a subset of adc_ext_channel_mask */
+    /*
+     * Requested samples per block over all channels (0 = about 10 ms of data). The board
+     * rounds this down to whole rows and clamps it to at most WEFT_ADC_MAX_BLOCK_SAMPLES, and
+     * for DMA-paced rates to at least 250 µs of data. The actual size is in each block header.
+     */
+    uint16_t block_samples;
+    uint32_t period_ns; /* sampling period per channel in ns */
 } WeftMsgSetAdc;
 
 typedef struct WEFT_PACKED {

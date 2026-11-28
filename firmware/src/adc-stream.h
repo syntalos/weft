@@ -39,7 +39,7 @@ uint32_t weft_adc_stream_max_rate(void);
 
 /**
  * Configure the continuous acquisition and switch the channels' pins to analog input.
- * Rejected while running. block_samples == 0 selects a block of about 10 ms of data.
+ * Fails with WEFT_ERROR_BUSY while running. See WeftMsgSetAdc for how @p block_samples is used.
  * On success, @p config holds the timing for the ADC_CONFIG reply.
  */
 WeftError weft_adc_stream_configure(

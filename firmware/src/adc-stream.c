@@ -34,7 +34,7 @@
 #include "weft-adc.h"
 
 #define WEFT_BLOCK_TARGET_US 10000 /* auto block size: ~10 ms of data */
-#define WEFT_DMA_MIN_BLOCK_ROWS 8  /* keeps the DMA interrupt rate sane at very high rates */
+#define WEFT_DMA_MIN_BLOCK_US 250  /* shortest DMA block, the IRQ must re-arm a buffer within one block period */
 
 /* configuration */
 static bool g_configured;
@@ -239,12 +239,14 @@ weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t bl
     if (!timing.valid)
         return WEFT_ERROR_BAD_RATE;
 
-    /* rows per block: as requested (or ~WEFT_BLOCK_TARGET_US of data), bounded by the frame size */
-    uint32_t rows = block_samples / nchan;
-    if (block_samples == 0)
-        rows = WEFT_BLOCK_TARGET_US * 1000u / timing.period_ns;
-    if (timing.use_dma && rows < WEFT_DMA_MIN_BLOCK_ROWS)
-        rows = WEFT_DMA_MIN_BLOCK_ROWS;
+    /* rows per block: as requested or ~WEFT_BLOCK_TARGET_US of data, at least WEFT_DMA_MIN_BLOCK_US long in
+     * DMA mode, and at most WEFT_ADC_MAX_BLOCK_SAMPLES */
+    uint32_t rows = block_samples ? block_samples / nchan : WEFT_BLOCK_TARGET_US * 1000u / timing.period_ns;
+    if (timing.use_dma) {
+        const uint32_t min_rows = (WEFT_DMA_MIN_BLOCK_US * 1000u + timing.period_ns - 1) / timing.period_ns;
+        if (rows < min_rows)
+            rows = min_rows;
+    }
     if (rows > WEFT_ADC_MAX_BLOCK_SAMPLES / nchan)
         rows = WEFT_ADC_MAX_BLOCK_SAMPLES / nchan;
     if (rows < 1)
