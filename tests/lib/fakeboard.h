@@ -94,6 +94,12 @@ public:
     void emitLog(uint8_t level, std::string_view text);
     void emitOverflow(uint32_t lost);
 
+    /** Skip sequence numbers of unsolicited messages, as if they got lost on the way. */
+    void skipStreamSeq(uint8_t count)
+    {
+        m_txSeq = static_cast<uint8_t>(m_txSeq + count);
+    }
+
     /** Received requests of @p type, in order. */
     std::vector<Request> requestsOfType(uint8_t type) const;
 

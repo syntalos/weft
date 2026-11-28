@@ -299,6 +299,9 @@ public:
     std::optional<BoardInfo> board;
     SessionStats stats;
 
+    // sequence number of the last unsolicited message, which the board counts without gaps
+    std::optional<uint8_t> lastStreamSeq;
+
     // ADC configuration the board accepted last
     std::optional<AdcConfig> adc;
 
@@ -433,6 +436,14 @@ public:
     }
 
     void dispatch(SessionHandler &handler, int64_t rxHostUs);
+
+    /// count unsolicited messages that got lost on the way, from gaps in their sequence numbers
+    void trackStreamSeq(uint8_t seq)
+    {
+        if (lastStreamSeq.has_value())
+            stats.lostFrames += static_cast<uint8_t>(seq - *lastStreamSeq - 1);
+        lastStreamSeq = seq;
+    }
 };
 
 void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
@@ -466,6 +477,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         WeftMsgDigitalEvent m;
         if (!readPayload(payload, len, m))
             break;
+        trackStreamSeq(seq);
         stats.digitalEvents++;
         handler.onDigitalEvent(
             DigitalEvent{
@@ -486,6 +498,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         const size_t dataSize = static_cast<size_t>(h.sample_count) * sizeof(uint16_t);
         if (nchan == 0 || h.sample_count == 0 || h.sample_count % nchan != 0 || len < sizeof(h) + dataSize)
             break;
+        trackStreamSeq(seq);
 
         AdcBlock block;
         block.channelMask = h.channel_mask;
@@ -508,6 +521,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         WeftMsgEventOverflow m;
         if (!readPayload(payload, len, m))
             break;
+        trackStreamSeq(seq);
         stats.lostDigitalEvents += m.lost_count;
         handler.onEventOverflow(m.lost_count);
         return;
@@ -517,6 +531,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         WeftMsgLogHdr h;
         if (!readPayload(payload, len, h))
             break;
+        trackStreamSeq(seq);
         const auto level = static_cast<LogLevel>(std::min<uint8_t>(h.level, WEFT_LOG_LAST));
         const std::string_view text(reinterpret_cast<const char *>(payload + sizeof(h)), len - sizeof(h));
         handler.onDeviceLog(level, text);
@@ -665,6 +680,7 @@ void Session::reset()
     d->clock.reset();
     d->board.reset();
     d->stats = SessionStats{};
+    d->lastStreamSeq.reset();
     d->adc.reset();
 }
 

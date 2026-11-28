@@ -667,6 +667,37 @@ TEST_CASE("The host clock can be replaced per session")
     CHECK(session.deviceToHostUs(board.deviceNowUs()) == clock.now + SHIFT_US);
 }
 
+TEST_CASE_METHOD(Fixture, "Lost unsolicited messages are counted from gaps in their sequence")
+{
+    SECTION("no gaps, no losses")
+    {
+        for (int i = 0; i < 300; i++)
+            board.emitDigitalEvent(3, i % 2 == 0, 1000 + i);
+        deliver();
+        CHECK(session.stats().lostFrames == 0);
+    }
+
+    SECTION("gaps in all kinds of unsolicited messages, across the wraparound")
+    {
+        board.skipStreamSeq(250);
+        board.emitDigitalEvent(3, true, 1000); // seq 250, the first one only sets the start
+        board.skipStreamSeq(2);
+        board.emitOverflow(1);              // 253
+        board.emitLog(WEFT_LOG_INFO, "hi"); // 254
+        board.skipStreamSeq(3);
+        board.emitAdcBlock(0x1, 1000000, 2000, {1, 2}); // 2, after 255, 0 and 1 got lost
+        deliver();
+        CHECK(session.stats().lostFrames == 5);
+
+        // after a reset, the next message only sets the start again
+        session.reset();
+        board.skipStreamSeq(10);
+        board.emitDigitalEvent(3, false, 3000);
+        deliver();
+        CHECK(session.stats().lostFrames == 0);
+    }
+}
+
 TEST_CASE_METHOD(Fixture, "The LED pin is read from IDENT replies")
 {
     SECTION("a board with an LED")
