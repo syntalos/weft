@@ -243,12 +243,23 @@ struct PwmFrequencyRange {
 PwmFrequencyRange pwmFrequencyRange(const BoardInfo &board);
 
 /**
- * True if a serial port's USB product description belongs to a Weft board.
- *
- * Weft shares its USB product ID with other projects built on the Pico SDK, so the product
- * string decides. Accepts the forms udev produces too (spaces turned into underscores).
+ * How well a serial port matches a Weft board. Higher values are better matches.
  */
-bool isWeftPortDescription(std::string_view description);
+enum class PortMatch : uint8_t {
+    None = 0,
+    UsbId = 1,   ///< USB vendor and product ID fit, which other Pico SDK projects share
+    Product = 2, ///< the USB product string is USB_PRODUCT
+};
+
+/**
+ * Check whether a serial port belongs to a Weft board.
+ *
+ * @param product The port's USB product string. The form udev reports, with underscores
+ *                instead of spaces, matches as well.
+ * @param vid USB vendor ID, 0 if unknown.
+ * @param pid USB product ID, 0 if unknown.
+ */
+PortMatch matchPort(std::string_view product, uint16_t vid, uint16_t pid);
 
 std::string_view toString(DeviceError error);
 std::string_view toString(PinMode mode);

@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cctype>
 #include <format>
 
 #include "weft-protocol.h"
@@ -21,6 +20,7 @@ namespace weft
 static_assert(PROTOCOL_VERSION_MAJOR == WEFT_PROTO_VERSION_MAJOR);
 static_assert(PROTOCOL_VERSION_MINOR == WEFT_PROTO_VERSION_MINOR);
 static_assert(USB_VID == WEFT_USB_VID && USB_PID == WEFT_USB_PID);
+static_assert(USB_PRODUCT == std::string_view(WEFT_USB_PRODUCT));
 static_assert(DEFAULT_PWM_FREQ_HZ == WEFT_PWM_DEFAULT_FREQ_HZ);
 static_assert(WEFT_PIN_NONE == 0xFF);
 
@@ -157,14 +157,16 @@ PwmFrequencyRange pwmFrequencyRange(const BoardInfo &board)
     return PwmFrequencyRange{.minHz = board.pwmMinFreqHz, .maxHz = board.pwmMaxFreqHz};
 }
 
-bool isWeftPortDescription(std::string_view description)
+PortMatch matchPort(std::string_view product, uint16_t vid, uint16_t pid)
 {
-    // "Syntalos Weft", or "Syntalos_Weft" as udev reports it
-    constexpr std::string_view needle = "weft";
-    const auto it = std::ranges::search(description, needle, [](char a, char b) {
-                        return std::tolower(static_cast<unsigned char>(a)) == b;
-                    }).begin();
-    return it != description.end();
+    const auto sameChar = [](char a, char b) {
+        return a == b || (a == '_' && b == ' ');
+    };
+    if (std::ranges::equal(product, USB_PRODUCT, sameChar))
+        return PortMatch::Product;
+    if (vid == USB_VID && pid == USB_PID)
+        return PortMatch::UsbId;
+    return PortMatch::None;
 }
 
 std::string_view toString(DeviceError error)

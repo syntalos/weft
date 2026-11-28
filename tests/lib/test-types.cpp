@@ -66,13 +66,17 @@ TEST_CASE("BoardInfo helpers")
     CHECK_FALSE(info.isCompatible());
 }
 
-TEST_CASE("Weft ports are recognized by their USB product name")
+TEST_CASE("Weft ports are recognized by their USB product string, then by their USB IDs")
 {
-    CHECK(weft::isWeftPortDescription("Syntalos Weft"));
-    CHECK(weft::isWeftPortDescription("Syntalos_Weft"));
-    CHECK(weft::isWeftPortDescription("WEFT"));
-    CHECK_FALSE(weft::isWeftPortDescription("Board CDC"));
-    CHECK_FALSE(weft::isWeftPortDescription(""));
+    using weft::PortMatch;
+    CHECK(weft::matchPort("Syntalos Weft", 0, 0) == PortMatch::Product);
+    CHECK(weft::matchPort("Syntalos_Weft", weft::USB_VID, weft::USB_PID) == PortMatch::Product);
+    CHECK(weft::matchPort("USB Serial Device", weft::USB_VID, weft::USB_PID) == PortMatch::UsbId);
+    CHECK(weft::matchPort("Weft", 0, 0) == PortMatch::None);
+    CHECK(weft::matchPort("Syntalos Weft 2", 0, 0) == PortMatch::None);
+    CHECK(weft::matchPort("Board CDC", weft::USB_VID, 0x0009) == PortMatch::None);
+    CHECK(weft::matchPort("", 0, 0) == PortMatch::None);
+    CHECK(PortMatch::Product > PortMatch::UsbId);
 }
 
 TEST_CASE("Names of enum values and commands")
