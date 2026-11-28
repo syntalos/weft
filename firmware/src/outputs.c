@@ -246,16 +246,22 @@ wf_execute(const WeftOutputAction *a)
         wf_cancel_pulse(o);
         wf_apply_value(pin, a->value);
     } else {
-        if (o->pulse_active) {
-            /* retrigger: extend the running pulse, keep the original restore value */
-            wf_cancel_pulse(o);
-        } else {
+        /* a retrigger restarts the pulse, but keeps the value from before the first one */
+        const bool retrigger = o->pulse_active;
+        if (!retrigger)
             o->restore = o->value;
-        }
         wf_apply_value(pin, a->value);
 
-        const alarm_id_t id =
-            alarm_pool_add_alarm_in_us(g_pool, a->pulse_us, wf_pulse_end_cb, (void *)(uintptr_t)pin, true);
+        /* take start_us before wf_cancel_pulse(), so the cancel does not lengthen the new pulse */
+        const uint64_t start_us = time_us_64();
+        if (retrigger)
+            wf_cancel_pulse(o);
+        const alarm_id_t id = alarm_pool_add_alarm_at(
+            g_pool,
+            from_us_since_boot(start_us + a->pulse_us),
+            wf_pulse_end_cb,
+            (void *)(uintptr_t)pin,
+            true);
         if (id > 0) {
             o->pulse_alarm = id;
             o->pulse_active = true;
