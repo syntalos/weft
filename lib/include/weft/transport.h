@@ -17,19 +17,23 @@ namespace weft
 {
 
 /**
- * A byte pipe to a board, for the blocking Board helper.
+ * A byte pipe to a board, for the blocking Board calls.
  *
- * Programs bring their own implementation when they have a serial port class already,
- * e.g. QSerialPort. Whatever it is, it must raise DTR when opening the port: the firmware
- * only talks to a host while DTR is set, and treats DTR dropping as the host going away.
+ * Programs with a serial port class of their own (e.g. QSerialPort) can implement it.
+ * Implementations must raise DTR when opening the port, as the board only talks to the
+ * host while DTR is set and treats a DTR drop as a disconnect.
  */
 class Transport
 {
 public:
     virtual ~Transport() = default;
 
-    /** Write all of @p data, waiting at most @p timeout for the port to take it. */
-    virtual Result<void> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) = 0;
+    /**
+     * Write as much of @p data as the port takes, waiting at most @p timeout for it to take
+     * anything.
+     * @return The number of bytes written, 0 if the port took nothing in time.
+     */
+    virtual Result<size_t> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) = 0;
 
     /**
      * Wait at most @p timeout for data, then read what is available.
@@ -71,7 +75,7 @@ public:
     /** Write as much as the port takes right now. */
     Result<size_t> writeSome(std::span<const std::byte> data);
 
-    Result<void> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) override;
+    Result<size_t> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) override;
     Result<size_t> read(std::span<std::byte> buffer, std::chrono::milliseconds timeout) override;
 
 private:

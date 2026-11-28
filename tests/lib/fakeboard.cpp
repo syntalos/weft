@@ -393,19 +393,31 @@ FakeTransport::FakeTransport(FakeBoard &board, FakeClock &clock, int64_t latency
 {
 }
 
-weft::Result<void> FakeTransport::write(std::span<const std::byte> data, std::chrono::milliseconds)
+static std::unexpected<weft::Error> disconnectedError()
+{
+    return std::unexpected(weft::Error{.kind = weft::ErrorKind::Disconnected, .message = "gone"});
+}
+
+weft::Result<size_t> FakeTransport::write(std::span<const std::byte> data, std::chrono::milliseconds timeout)
 {
     if (disconnected)
-        return std::unexpected(weft::Error{.kind = weft::ErrorKind::Disconnected, .message = "gone"});
+        return disconnectedError();
+    const size_t n = std::min({data.size(), writeBudget, maxWriteSize});
+    if (n == 0) {
+        m_clock.advance(std::chrono::duration_cast<std::chrono::microseconds>(timeout).count());
+        return 0;
+    }
+    if (writeBudget != std::numeric_limits<size_t>::max())
+        writeBudget -= n;
     m_clock.advance(m_latencyUs / 2);
-    m_board.receive(data);
-    return {};
+    m_board.receive(data.first(n));
+    return n;
 }
 
 weft::Result<size_t> FakeTransport::read(std::span<std::byte> buffer, std::chrono::milliseconds timeout)
 {
     if (disconnected)
-        return std::unexpected(weft::Error{.kind = weft::ErrorKind::Disconnected, .message = "gone"});
+        return disconnectedError();
     if (!m_board.hasOutput()) {
         m_clock.advance(std::chrono::duration_cast<std::chrono::microseconds>(timeout).count());
         return 0;

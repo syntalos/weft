@@ -170,10 +170,37 @@ TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is no
     REQUIRE(board.processEvents(10ms));
     REQUIRE(handler.replies.size() == 1);
     CHECK(handler.replies[0].tag == 4);
+}
 
+TEST_CASE_METHOD(Fixture, "processEvents() reads input even without a timeout")
+{
+    REQUIRE(board.connect());
     fake.emitDigitalEvent(4, false, 2000);
+    REQUIRE(board.processEvents(0ms));
+    CHECK(handler.events.size() == 1);
+}
+
+TEST_CASE_METHOD(Fixture, "Partly written output is not sent again")
+{
+    REQUIRE(board.connect());
+    REQUIRE(board.configure(validConfig()));
+    fake.requests.clear();
+
+    // the port takes the first request and part of the second, then stalls
+    REQUIRE(board.session().send(weft::CmdWriteDigital{.pin = 12, .level = true}));
+    const size_t firstSize = board.session().pendingOutput().size();
+    transport.maxWriteSize = 3;
+    transport.writeBudget = firstSize + 5;
+    const auto r = board.request(weft::CmdWriteDigital{.pin = 12, .level = false});
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().kind == weft::ErrorKind::Timeout);
+    CHECK(fake.requestsOfType(WEFT_MSG_WRITE_DIGITAL).size() == 1);
+
+    // the rest goes out once the port takes data again, and nothing is sent twice
+    transport.writeBudget = std::numeric_limits<size_t>::max();
     REQUIRE(board.processEvents(10ms));
-    CHECK(handler.events.size() == 2);
+    CHECK(fake.requestsOfType(WEFT_MSG_WRITE_DIGITAL).size() == 2);
+    CHECK_FALSE(board.session().hasPendingOutput());
 }
 
 TEST_CASE_METHOD(Fixture, "A timed out request is cancelled")

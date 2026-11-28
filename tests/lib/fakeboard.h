@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <set>
 #include <span>
@@ -118,8 +119,9 @@ private:
 };
 
 /**
- * Transport to a FakeBoard. Every read takes the given latency on the fake clock, and a read
- * without data lets the whole timeout pass, so timeouts cost no real time.
+ * Transport to a FakeBoard. Each write and read advances the FakeClock by half of latencyUs.
+ * A read without data, or a write that takes no bytes (e.g. once writeBudget is used up), advances
+ * the clock by the full timeout, so timeouts cost no real time.
  */
 class FakeTransport : public weft::Transport
 {
@@ -127,8 +129,12 @@ public:
     FakeTransport(FakeBoard &board, FakeClock &clock, int64_t latencyUs = 100);
 
     bool disconnected{false};
+    /// bytes the port takes before it stalls
+    size_t writeBudget{std::numeric_limits<size_t>::max()};
+    /// bytes the port takes per write at most
+    size_t maxWriteSize{std::numeric_limits<size_t>::max()};
 
-    weft::Result<void> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) override;
+    weft::Result<size_t> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) override;
     weft::Result<size_t> read(std::span<std::byte> buffer, std::chrono::milliseconds timeout) override;
 
 private:

@@ -6,6 +6,7 @@
 
 #include "weft/board.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -182,13 +183,22 @@ public:
         return session.hostNowUs() + timeout.count();
     }
 
+    std::chrono::milliseconds remainingMs(int64_t deadlineUs) const
+    {
+        const auto remaining = std::chrono::microseconds(std::max<int64_t>(deadlineUs - session.hostNowUs(), 0));
+        return std::chrono::ceil<std::chrono::milliseconds>(remaining);
+    }
+
     Result<void> flush()
     {
+        const int64_t deadline = deadlineIn(WRITE_TIMEOUT);
         while (session.hasPendingOutput()) {
-            const auto out = session.pendingOutput();
-            if (auto r = transport.write(out, WRITE_TIMEOUT); !r)
-                return r;
-            session.consumeOutput(out.size());
+            if (session.hostNowUs() >= deadline)
+                return std::unexpected(makeError(ErrorKind::Timeout, "The board does not take any data"));
+            const auto n = transport.write(session.pendingOutput(), remainingMs(deadline));
+            if (!n)
+                return std::unexpected(n.error());
+            session.consumeOutput(*n);
         }
         return {};
     }
@@ -198,10 +208,7 @@ public:
     {
         if (auto r = flush(); !r)
             return r;
-        const auto remaining = std::chrono::microseconds(deadlineUs - session.hostNowUs());
-        if (remaining.count() <= 0)
-            return {};
-        const auto n = transport.read(buffer, std::chrono::ceil<std::chrono::milliseconds>(remaining));
+        const auto n = transport.read(buffer, remainingMs(deadlineUs));
         if (!n)
             return std::unexpected(n.error());
         if (*n > 0)

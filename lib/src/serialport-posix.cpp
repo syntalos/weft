@@ -170,26 +170,17 @@ Result<size_t> SerialPort::writeSome(std::span<const std::byte> data)
     }
 }
 
-Result<void> SerialPort::write(std::span<const std::byte> data, std::chrono::milliseconds timeout)
+Result<size_t> SerialPort::write(std::span<const std::byte> data, std::chrono::milliseconds timeout)
 {
-    using clock = std::chrono::steady_clock;
-    const auto deadline = clock::now() + timeout;
-    while (!data.empty()) {
-        const auto n = writeSome(data);
-        if (!n)
-            return std::unexpected(n.error());
-        data = data.subspan(*n);
-        if (data.empty())
-            break;
-
-        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
-        if (remaining.count() <= 0)
-            return std::unexpected(makeError(ErrorKind::Timeout, "The board does not take any data"));
-        const auto ready = pollOne(m_fd, POLLOUT, remaining);
-        if (!ready)
-            return std::unexpected(ready.error());
-    }
-    return {};
+    const auto n = writeSome(data);
+    if (!n || *n > 0 || data.empty())
+        return n;
+    const auto ready = pollOne(m_fd, POLLOUT, timeout);
+    if (!ready)
+        return std::unexpected(ready.error());
+    if (*ready == 0)
+        return 0;
+    return writeSome(data);
 }
 
 Result<size_t> SerialPort::read(std::span<std::byte> buffer, std::chrono::milliseconds timeout)
