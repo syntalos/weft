@@ -88,7 +88,7 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
                   weft::PinMode::AnalogIn}) {
                 if (mode == weft::PinMode::AnalogIn && !board->adcChannelOfPin(static_cast<unsigned>(gpio)))
                     continue;
-                row.mode->addItem(QString::fromUtf8(weft::toString(mode)), static_cast<int>(mode));
+                row.mode->addItem(qstr(weft::toString(mode)), static_cast<int>(mode));
             }
         }
 

@@ -12,6 +12,7 @@ qt_add_executable(weft-workbench WIN32 MACOSX_BUNDLE
     main.cpp
     boardworker.cpp
     boardworker.h
+    linkdata.h
     mainwindow.cpp
     mainwindow.h
     pintable.cpp

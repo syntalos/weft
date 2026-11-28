@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "boardworker.h"
+#include "linkdata.h"
 #include "plotutils.h"
 
 RttHistogram::RttHistogram(QWidget *parent)

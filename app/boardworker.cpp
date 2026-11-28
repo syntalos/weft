@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include "plotutils.h"
+
 using namespace std::chrono_literals;
 
 namespace
@@ -29,11 +31,6 @@ constexpr int64_t DRIFT_WINDOW_US = 10 * 60 * 1000000ll;
 // below this, a drift estimate is mostly noise
 constexpr int64_t DRIFT_MIN_SPAN_US = 10 * 1000000ll;
 constexpr size_t FIT_MIN_SAMPLES = 8;
-
-QString qstr(std::string_view s)
-{
-    return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
-}
 
 struct OffsetFit {
     double driftPpm{0};

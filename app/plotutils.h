@@ -10,13 +10,19 @@
 #include <QList>
 #include <QRect>
 #include <QString>
+#include <string_view>
 #include <utility>
 
 class QPainter;
 class QWidget;
 
+inline QString qstr(std::string_view s)
+{
+    return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
+}
+
 /**
- * Small helpers shared by the plot widgets.
+ * Small helpers shared by the plot widgets, and number formatting for the whole app.
  */
 namespace Plot
 {

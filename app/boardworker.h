@@ -17,6 +17,7 @@
 
 #include <weft/weft.h>
 
+#include "linkdata.h"
 #include "qserialtransport.h"
 
 class QSerialPort;
@@ -27,34 +28,6 @@ constexpr uint64_t pinTag(int gpio)
 {
     return 0x10000u | static_cast<unsigned>(gpio);
 }
-
-/**
- * ADC samples from one or more blocks, ready for plotting.
- */
-struct AnalogChunk {
-    QList<int> channels{};          /// ADC channel of each column
-    QList<double> times{};          /// device time of each row, in seconds
-    QList<QList<quint16>> values{}; /// one list per column
-};
-
-/**
- * Link and session statistics, sent a few times per second while a board is connected.
- */
-struct LinkStats {
-    static constexpr int RTT_BIN_US = 50;
-    static constexpr int RTT_BINS = 30; /// the last bin also counts everything slower
-
-    std::optional<uint64_t> boardUptimeUs{}; /// the board's clock, once the offset to it is known
-    std::optional<double> driftPpm{};        /// how much faster the board's clock runs than the host's
-    std::optional<double> offsetJitterUs{};  /// scatter of single pings around the drift line
-    int64_t bestRttUs{-1};
-    size_t pingsAccepted{0};
-    size_t pingsRejected{0};
-    weft::SessionStats session{};
-    QList<int> rttAccepted{}; /// round-trip histogram of pings the clock filter accepted
-    QList<int> rttRejected{};
-    double adcRowRate{0}; /// measured, in rows per second
-};
 
 struct LoopbackParams {
     int outPin{2};

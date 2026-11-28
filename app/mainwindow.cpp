@@ -40,11 +40,6 @@ namespace
 constexpr int MAX_LOG_LINES = 5000;
 constexpr int PIN_VALUE_INTERVAL_MS = 250;
 
-QString qstr(std::string_view s)
-{
-    return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
-}
-
 /// how likely a port is a Weft board: on Windows, only the USB IDs are known, not the product name
 int weftLikelihood(const QSerialPortInfo &port)
 {

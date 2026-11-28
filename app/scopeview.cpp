@@ -12,7 +12,7 @@
 #include <cmath>
 #include <utility>
 
-#include "boardworker.h"
+#include "linkdata.h"
 #include "plotutils.h"
 
 namespace
