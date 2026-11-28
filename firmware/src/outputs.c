@@ -250,7 +250,7 @@ wf_execute(const WeftOutputAction *a)
             /* retrigger: extend the running pulse, keep the original restore value */
             wf_cancel_pulse(o);
         } else {
-            o->restore = weft_pins_get_mode(pin) == WEFT_PIN_PWM ? o->value : !a->value;
+            o->restore = o->value;
         }
         wf_apply_value(pin, a->value);
 

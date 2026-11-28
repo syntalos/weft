@@ -248,10 +248,14 @@ typedef struct WEFT_PACKED {
     uint64_t exec_at_us;
 } WeftMsgWritePwm;
 
-/* A pulse on a pin with a running pulse extends it; the original level is still restored. */
+/*
+ * When a PULSE_DIGITAL or PULSE_PWM ends, the pin returns to its value from before the pulse.
+ * A pulse on a pin with a running pulse restarts the duration and keeps the value from before
+ * the first pulse. WRITE_DIGITAL and WRITE_PWM end a running pulse.
+ */
 typedef struct WEFT_PACKED {
     uint8_t pin;
-    uint8_t level; /* level during the pulse; the inverse is restored afterwards */
+    uint8_t level; /* level during the pulse */
     uint16_t _pad;
     uint32_t duration_us; /* > 0 */
     uint64_t exec_at_us;
@@ -260,7 +264,7 @@ typedef struct WEFT_PACKED {
 typedef struct WEFT_PACKED {
     uint8_t pin;
     uint8_t _pad;
-    uint16_t duty;        /* duty during the pulse; the duty from before is restored afterwards */
+    uint16_t duty;        /* duty during the pulse */
     uint32_t duration_us; /* > 0 */
     uint64_t exec_at_us;
 } WeftMsgPulsePwm;
