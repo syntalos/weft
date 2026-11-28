@@ -20,15 +20,8 @@
 namespace
 {
 
-// the ADC is 12 bits wide, with the supply voltage as reference
+// the ADC reference is the 3.3 V supply
 constexpr double ADC_REFERENCE_V = 3.3;
-constexpr int ADC_FULL_SCALE = 4096;
-
-bool isInput(weft::PinMode mode)
-{
-    return mode == weft::PinMode::DigitalIn || mode == weft::PinMode::DigitalInPullUp
-           || mode == weft::PinMode::DigitalInPullDown;
-}
 
 QString levelText(bool level)
 {
@@ -86,7 +79,8 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
                   weft::PinMode::DigitalOut,
                   weft::PinMode::Pwm,
                   weft::PinMode::AnalogIn}) {
-                if (mode == weft::PinMode::AnalogIn && !board->adcChannelOfPin(static_cast<unsigned>(gpio)))
+                // e.g. analog inputs only on ADC pins, only outputs on the LED pin
+                if (!board->supportsMode(static_cast<unsigned>(gpio), mode))
                     continue;
                 row.mode->addItem(qstr(weft::toString(mode)), static_cast<int>(mode));
             }
@@ -97,7 +91,8 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
         row.edges->addItem(tr("falling"), static_cast<int>(weft::Edges::Falling));
         row.debounce->setRange(0, 1000000);
         row.debounce->setSuffix(tr(" µs"));
-        row.pwmFreq->setRange(1, 10000000);
+        const auto pwmRange = weft::pwmFrequencyRange(*board);
+        row.pwmFreq->setRange(static_cast<int>(pwmRange.minHz), static_cast<int>(pwmRange.maxHz));
         row.pwmFreq->setValue(1000);
         row.pwmFreq->setSuffix(tr(" Hz"));
         for (auto *w : std::initializer_list<QWidget *>{row.edges, row.debounce, row.pwmFreq})
@@ -142,10 +137,8 @@ uint16_t PinTable::analogChannelMask() const
     if (!m_board.has_value())
         return mask;
     for (int gpio = 0; gpio < m_rows.size(); gpio++) {
-        if (modeOf(gpio) != weft::PinMode::AnalogIn)
-            continue;
-        if (const auto channel = m_board->adcChannelOfPin(static_cast<unsigned>(gpio)))
-            mask |= static_cast<uint16_t>(1u << *channel);
+        if (modeOf(gpio) == weft::PinMode::AnalogIn)
+            mask |= static_cast<uint16_t>(1u << *m_board->adcChannelOfPin(static_cast<unsigned>(gpio)));
     }
     return mask;
 }
@@ -179,8 +172,8 @@ void PinTable::modeChanged(int gpio)
 {
     auto &row = m_rows[gpio];
     const auto mode = modeOf(gpio);
-    row.edges->setEnabled(isInput(mode));
-    row.debounce->setEnabled(isInput(mode));
+    row.edges->setEnabled(weft::isDigitalInput(mode));
+    row.debounce->setEnabled(weft::isDigitalInput(mode));
     row.pwmFreq->setEnabled(mode == weft::PinMode::Pwm);
     row.outputHigh = false;
     row.duty = 0;
@@ -188,7 +181,7 @@ void PinTable::modeChanged(int gpio)
 
     sendPinMode(gpio);
     rebuildControl(gpio);
-    if (isInput(mode))
+    if (weft::isDigitalInput(modeOf(gpio)))
         request(weft::ReadDigital{.pin = static_cast<uint8_t>(gpio)}, gpio);
     emit analogPinsChanged();
 }
@@ -247,19 +240,20 @@ void PinTable::rebuildControl(int gpio)
             r.state->setText(tr("%1 %").arg(Plot::formatNumber(permille / 10.0, 1)));
             request(weft::WritePwm{.pin = pin, .duty = r.duty}, gpio);
         });
-    } else if (isInput(mode)) {
+    } else if (weft::isDigitalInput(mode)) {
         auto *read = new QPushButton(tr("Read"));
         layout->addWidget(read);
         connect(read, &QPushButton::clicked, this, [this, gpio, pin] {
             request(weft::ReadDigital{.pin = pin}, gpio);
         });
     } else if (mode == weft::PinMode::AnalogIn) {
-        const auto channel = m_board->adcChannelOfPin(static_cast<unsigned>(gpio));
+        // only offered for pins with an ADC channel
+        const auto channel = static_cast<uint8_t>(*m_board->adcChannelOfPin(static_cast<unsigned>(gpio)));
         auto *read = new QPushButton(tr("Read"));
-        read->setToolTip(tr("ADC channel %1").arg(channel.value_or(0)));
+        read->setToolTip(tr("ADC channel %1").arg(channel));
         layout->addWidget(read);
         connect(read, &QPushButton::clicked, this, [this, gpio, channel] {
-            request(weft::ReadAnalog{.channel = static_cast<uint8_t>(channel.value_or(0))}, gpio);
+            request(weft::ReadAnalog{.channel = channel}, gpio);
         });
     }
     layout->addStretch();
@@ -269,7 +263,7 @@ void PinTable::rebuildControl(int gpio)
 void PinTable::showDigitalEvents(const QList<weft::DigitalEvent> &events)
 {
     for (const auto &ev : events) {
-        if (ev.pin < m_rows.size() && isInput(modeOf(ev.pin)))
+        if (ev.pin < m_rows.size() && weft::isDigitalInput(modeOf(ev.pin)))
             m_rows[ev.pin].state->setText(levelText(ev.level));
     }
 }
@@ -288,5 +282,5 @@ void PinTable::showAnalogValue(int channel, int value)
     if (gpio < 0 || gpio >= m_rows.size() || modeOf(gpio) != weft::PinMode::AnalogIn)
         return;
     m_rows[gpio].state->setText(
-        tr("%1 (%2 V)").arg(value).arg(Plot::formatNumber(value * ADC_REFERENCE_V / ADC_FULL_SCALE, 3)));
+        tr("%1 (%2 V)").arg(value).arg(Plot::formatNumber(value * ADC_REFERENCE_V / weft::ADC_FULL_SCALE, 3)));
 }

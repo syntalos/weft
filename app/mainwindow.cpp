@@ -40,14 +40,10 @@ namespace
 constexpr int MAX_LOG_LINES = 5000;
 constexpr int PIN_VALUE_INTERVAL_MS = 250;
 
-/// how likely a port is a Weft board: on Windows, only the USB IDs are known, not the product name
-int weftLikelihood(const QSerialPortInfo &port)
+/// on Windows, the description is not the USB product string, so only the USB IDs can match
+weft::PortMatch matchPort(const QSerialPortInfo &port)
 {
-    if (weft::isWeftPortDescription(port.description().toStdString()))
-        return 2;
-    if (port.vendorIdentifier() == weft::USB_VID && port.productIdentifier() == weft::USB_PID)
-        return 1;
-    return 0;
+    return weft::matchPort(port.description().toStdString(), port.vendorIdentifier(), port.productIdentifier());
 }
 
 /// e.g. "2 h 05 min 13 s"
@@ -333,7 +329,7 @@ void MainWindow::refreshPorts()
     const QString current = m_portCombo->currentData().toString();
     auto ports = QSerialPortInfo::availablePorts();
     std::ranges::stable_sort(ports, [](const QSerialPortInfo &a, const QSerialPortInfo &b) {
-        return weftLikelihood(a) > weftLikelihood(b);
+        return matchPort(a) > matchPort(b);
     });
 
     m_portCombo->clear();
