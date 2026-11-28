@@ -458,9 +458,16 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
     }
 
     case WEFT_MSG_IDENT_REPLY: {
-        WeftMsgIdentReply m;
-        if (!readPayload(payload, len, m))
+        // only the protocol version is readable if the board speaks another major version
+        if (len < 2)
             break;
+        WeftMsgIdentReply m{};
+        if (payload[0] != PROTOCOL_VERSION_MAJOR) {
+            m.proto_major = payload[0];
+            m.proto_minor = payload[1];
+        } else if (!readPayload(payload, len, m)) {
+            break;
+        }
         if (takePending(seq, WEFT_MSG_IDENT_REQ)) {
             board = boardInfoFrom(m);
             finish(seq, handler, *board);

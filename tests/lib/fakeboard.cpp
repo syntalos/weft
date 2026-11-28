@@ -471,11 +471,16 @@ void RecordingHandler::onDeviceLog(weft::LogLevel level, std::string_view text)
     logs.emplace_back(level, std::string(text));
 }
 
-void exchange(weft::Session &session, FakeBoard &board, weft::SessionHandler &handler)
+void transmit(weft::Session &session, FakeBoard &board)
 {
     const auto out = session.pendingOutput();
     board.receive(out);
     session.consumeOutput(out.size());
+}
+
+void exchange(weft::Session &session, FakeBoard &board, weft::SessionHandler &handler)
+{
+    transmit(session, board);
     const auto answer = board.takeOutput();
     session.receive(answer, handler);
 }

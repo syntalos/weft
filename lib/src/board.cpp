@@ -24,20 +24,15 @@ using detail::makeError;
 namespace
 {
 
-// a board that is still streaming, or stale bytes in the link, can swallow the first RESET
-constexpr int RESET_ATTEMPTS = 4;
-constexpr auto RESET_TIMEOUT = 300ms;
-constexpr auto IDENT_TIMEOUT = 1000ms;
+// a board that is still streaming, or stale bytes in the link, can swallow the first IDENT request
+constexpr int IDENT_ATTEMPTS = 4;
+constexpr auto IDENT_TIMEOUT = 300ms;
+constexpr auto RESET_TIMEOUT = 500ms;
 constexpr auto WRITE_TIMEOUT = 1000ms;
 constexpr auto PING_TIMEOUT = 100ms;
 constexpr auto PING_SPACING_MIN = 1000us;
 constexpr double USB_FRAME_US = 1000.0;
 constexpr auto SHUTDOWN_TIMEOUT = 200ms;
-
-/// drops everything
-class NullHandler : public SessionHandler
-{
-};
 
 /// passes everything on, except the reply to the one request a blocking call waits for
 class ReplyWaiter : public SessionHandler
@@ -161,22 +156,17 @@ Result<void> validate(const BoardConfig &config, const BoardInfo &board)
 class Board::Private
 {
 public:
-    Private(Transport &t, SessionOptions options)
+    Private(Transport &t, SessionHandler &h, SessionOptions options)
         : transport(t),
+          handler(h),
           session(std::move(options))
     {
     }
 
     Transport &transport;
+    SessionHandler &handler;
     Session session;
-    SessionHandler *handler{nullptr};
-    NullHandler nullHandler;
     std::array<std::byte, 4096> buffer{};
-
-    SessionHandler &target()
-    {
-        return handler != nullptr ? *handler : nullHandler;
-    }
 
     int64_t deadlineIn(std::chrono::microseconds timeout) const
     {
@@ -216,32 +206,42 @@ public:
         return {};
     }
 
+    /// pump() until @p done returns true, returns false if @p deadlineUs passes first
+    template<typename F>
+    Result<bool> pumpUntil(SessionHandler &h, int64_t deadlineUs, F done)
+    {
+        while (!done()) {
+            if (session.hostNowUs() >= deadlineUs)
+                return false;
+            if (auto r = pump(h, deadlineUs); !r)
+                return std::unexpected(r.error());
+        }
+        return true;
+    }
+
     Result<ReplyValue> request(const Command &command, std::chrono::milliseconds timeout)
     {
         const auto id = session.send(command);
         if (!id)
             return std::unexpected(id.error());
 
-        ReplyWaiter waiter(target(), *id);
-        const int64_t deadline = deadlineIn(timeout);
-        while (!waiter.reply.has_value()) {
-            if (session.hostNowUs() >= deadline) {
-                session.cancel(*id);
-                return std::unexpected(makeError(
-                    ErrorKind::Timeout,
-                    std::format("No reply to {} within {} ms", toString(command), timeout.count())));
-            }
-            if (auto r = pump(waiter, deadline); !r) {
-                session.cancel(*id);
-                return std::unexpected(r.error());
-            }
-        }
+        ReplyWaiter waiter(handler, *id);
+        const auto done = pumpUntil(waiter, deadlineIn(timeout), [&] {
+            return waiter.reply.has_value();
+        });
+        session.cancel(*id);
+        if (!done)
+            return std::unexpected(done.error());
+        if (!*done)
+            return std::unexpected(makeError(
+                ErrorKind::Timeout,
+                std::format("No reply to {} within {} ms", toString(command), timeout.count())));
         return waiter.reply->result;
     }
 };
 
-Board::Board(Transport &transport, SessionOptions options)
-    : d(std::make_unique<Private>(transport, std::move(options)))
+Board::Board(Transport &transport, SessionHandler &handler, SessionOptions options)
+    : d(std::make_unique<Private>(transport, handler, std::move(options)))
 {
 }
 
@@ -257,31 +257,18 @@ Transport &Board::transport()
     return d->transport;
 }
 
-void Board::setHandler(SessionHandler *handler)
+Result<BoardInfo> Board::identify()
 {
-    d->handler = handler;
-}
-
-Result<BoardInfo> Board::connect()
-{
-    d->session.reset();
-
-    Result<ReplyValue> reset = std::unexpected(makeError(ErrorKind::Timeout, "no attempt"));
-    for (int attempt = 0; attempt < RESET_ATTEMPTS; attempt++) {
-        reset = d->request(CmdReset{}, RESET_TIMEOUT);
-        if (reset.has_value() || reset.error().kind != ErrorKind::Timeout)
-            break;
-    }
-    if (!reset) {
-        if (reset.error().kind == ErrorKind::Timeout)
+    auto ident = d->request(CmdIdentify{}, IDENT_TIMEOUT);
+    for (int attempt = 1; attempt < IDENT_ATTEMPTS && !ident && ident.error().kind == ErrorKind::Timeout; attempt++)
+        ident = d->request(CmdIdentify{}, IDENT_TIMEOUT);
+    if (!ident) {
+        if (ident.error().kind == ErrorKind::Timeout)
             return std::unexpected(
                 makeError(ErrorKind::Timeout, "The board does not answer. Is the Weft firmware installed?"));
-        return std::unexpected(withContext(reset.error(), "Unable to reset the board"));
+        return std::unexpected(withContext(ident.error(), "The board did not identify itself"));
     }
 
-    const auto ident = d->request(CmdIdentify{}, IDENT_TIMEOUT);
-    if (!ident)
-        return std::unexpected(withContext(ident.error(), "The board did not identify itself"));
     const auto &info = std::get<BoardInfo>(*ident);
     if (!info.isCompatible())
         return std::unexpected(makeError(
@@ -292,6 +279,17 @@ Result<BoardInfo> Board::connect()
                 info.protoMajor,
                 info.protoMinor,
                 PROTOCOL_VERSION_MAJOR)));
+    return info;
+}
+
+Result<BoardInfo> Board::connect()
+{
+    d->session.reset();
+    const auto info = identify();
+    if (!info)
+        return info;
+    if (auto reset = d->request(CmdReset{}, RESET_TIMEOUT); !reset)
+        return std::unexpected(withContext(reset.error(), "Unable to reset the board"));
     return info;
 }
 
@@ -335,7 +333,7 @@ unsigned Board::calibrateClock(unsigned exchanges)
         bool failed = false;
         const int64_t deadline = d->deadlineIn(PING_TIMEOUT);
         while (filter.acceptedCount() + filter.rejectedCount() == seenBefore && d->session.hostNowUs() < deadline) {
-            if (!d->pump(d->target(), deadline)) {
+            if (!d->pump(d->handler, deadline)) {
                 failed = true;
                 break;
             }
@@ -357,12 +355,11 @@ unsigned Board::calibrateClock(unsigned exchanges)
 
 Result<void> Board::processEvents(std::chrono::milliseconds timeout)
 {
-    return d->pump(d->target(), d->deadlineIn(timeout));
+    return d->pump(d->handler, d->deadlineIn(timeout));
 }
 
 void Board::shutdown()
 {
-    (void)d->request(CmdStopStreams{}, SHUTDOWN_TIMEOUT);
     (void)d->request(CmdReset{}, SHUTDOWN_TIMEOUT);
 }
 

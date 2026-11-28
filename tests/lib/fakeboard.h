@@ -172,7 +172,8 @@ public:
     void onDeviceLog(weft::LogLevel level, std::string_view text) override;
 };
 
-/**
- * Pass the session's output to the board, and the board's answer back to the session.
- */
+/** Hand the session's pending output to the board. */
+void transmit(weft::Session &session, FakeBoard &board);
+
+/** Pass the session's output to the board, and all output of the board back to the session. */
 void exchange(weft::Session &session, FakeBoard &board, weft::SessionHandler &handler);

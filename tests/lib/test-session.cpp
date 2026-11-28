@@ -190,6 +190,22 @@ TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
     CHECK(std::holds_alternative<weft::BoardInfo>(*handler.replies.at(0).result));
 }
 
+TEST_CASE_METHOD(Fixture, "The protocol version is read from IDENT replies of other major versions")
+{
+    board.silent = true;
+    const auto id = session.send(weft::CmdIdentify{});
+    REQUIRE(id.has_value());
+    transmit(session, board);
+    const uint8_t future[3] = {WEFT_PROTO_VERSION_MAJOR + 1, 4, 0xff};
+    board.emit(WEFT_MSG_IDENT_REPLY, static_cast<uint8_t>(*id), future, sizeof(future));
+    deliver();
+
+    REQUIRE(session.boardInfo().has_value());
+    CHECK(session.boardInfo()->protoMajor == WEFT_PROTO_VERSION_MAJOR + 1);
+    CHECK(session.boardInfo()->protoMinor == 4);
+    CHECK_FALSE(session.boardInfo()->isCompatible());
+}
+
 TEST_CASE_METHOD(Fixture, "Stream data reaches the handler")
 {
     board.emitDigitalEvent(3, true, 1000, WEFT_EVF_SNAPSHOT);

@@ -34,32 +34,35 @@ struct BoardConfig {
 Result<void> validate(const BoardConfig &config, const BoardInfo &board);
 
 /**
- * Blocking convenience API on top of Session and a Transport.
+ * Blocking setup of a board over a Transport.
  *
- * Good for setting a board up, for tests and for simple tools. Programs with an event loop
- * of their own usually set up the board with Board and then drive session() themselves
- * (see Session for an example):
+ * Board connects to a board, configures it and calibrates the clock. From then on, programs
+ * use session() directly, see Session. Simple tools can also send single requests with
+ * request() or run processEvents() in a loop.
  *
  * @code
  *   weft::SerialPort port;
  *   if (auto r = port.open(path); !r)
  *       return r;
- *   weft::Board board(port);
- *   board.setHandler(&handler);
+ *   weft::Board board(port, handler);
  *   const auto info = board.connect();
  *   ...
  *   board.configure(config);
  *   board.calibrateClock();
- *   board.request(weft::CmdStartStreams{});
- *   // from here on: poll(port.fd()) and board.session()
+ *   board.session().send(weft::CmdStartStreams{.streams = config.adc ? weft::Streams::All : weft::Streams::Digital});
+ *   // from here on: an event loop on port.fd() with board.session()
  * @endcode
  *
+ * Messages that arrive while a call waits for its reply go to the handler: stream data, logs,
+ * ping exchanges and replies to requests sent with session().send().
+ *
+ * The transport and the handler must outlive the Board, which keeps references to them.
  * Board is not thread-safe.
  */
 class Board
 {
 public:
-    explicit Board(Transport &transport, SessionOptions options = {});
+    Board(Transport &transport, SessionHandler &handler, SessionOptions options = {});
     ~Board();
     Board(const Board &) = delete;
     Board &operator=(const Board &) = delete;
@@ -68,16 +71,13 @@ public:
     Transport &transport();
 
     /**
-     * Where messages go that arrive while a blocking call waits for its reply: stream data,
-     * logs, and replies to requests sent with session().send(). Dropped if no handler is set.
-     */
-    void setHandler(SessionHandler *handler);
-
-    /**
-     * Reset the board, identify it and check that it speaks our protocol.
+     * Identify the board and check that it speaks our protocol.
      * Fails with ErrorKind::Timeout if the board does not answer, and with
      * ErrorKind::Incompatible if it speaks another protocol major version.
      */
+    Result<BoardInfo> identify();
+
+    /** Start a new session: identify() the board, then reset it. */
     Result<BoardInfo> connect();
 
     /** Send a request and wait for its reply. A NACK fails with ErrorKind::Rejected. */
@@ -103,7 +103,7 @@ public:
      */
     Result<void> processEvents(std::chrono::milliseconds timeout);
 
-    /** Stop all streams and reset the board, ignoring errors. */
+    /** Reset the board, ignoring errors. */
     void shutdown();
 
 private:

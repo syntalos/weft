@@ -19,13 +19,8 @@ struct Fixture {
     FakeClock clock;
     FakeBoard fake{clock};
     FakeTransport transport{fake, clock};
-    weft::Board board{transport, weft::SessionOptions{.hostClock = clock.hostClock()}};
     RecordingHandler handler;
-
-    Fixture()
-    {
-        board.setHandler(&handler);
-    }
+    weft::Board board{transport, handler, weft::SessionOptions{.hostClock = clock.hostClock()}};
 
     weft::BoardConfig validConfig() const
     {
@@ -43,25 +38,26 @@ struct Fixture {
 
 } // namespace
 
-TEST_CASE_METHOD(Fixture, "connect() resets and identifies a compatible board")
+TEST_CASE_METHOD(Fixture, "connect() identifies a compatible board, then resets it")
 {
     const auto info = board.connect();
     REQUIRE(info.has_value());
     CHECK(info->chip == weft::Chip::RP2350A);
     CHECK(info->serialNumber() == "E6613852832A9C2B");
     REQUIRE(fake.requests.size() == 2);
-    CHECK(fake.requests[0].type == WEFT_MSG_RESET);
-    CHECK(fake.requests[1].type == WEFT_MSG_IDENT_REQ);
+    CHECK(fake.requests[0].type == WEFT_MSG_IDENT_REQ);
+    CHECK(fake.requests[1].type == WEFT_MSG_RESET);
     CHECK(board.session().boardInfo().has_value());
 }
 
-TEST_CASE_METHOD(Fixture, "connect() refuses boards with another protocol version")
+TEST_CASE_METHOD(Fixture, "connect() refuses boards with another protocol version, without resetting them")
 {
     fake.ident.proto_major = WEFT_PROTO_VERSION_MAJOR + 1;
     const auto info = board.connect();
     REQUIRE_FALSE(info.has_value());
     CHECK(info.error().kind == weft::ErrorKind::Incompatible);
     CHECK_THAT(info.error().message, ContainsSubstring("update the firmware"));
+    CHECK(fake.requestsOfType(WEFT_MSG_RESET).empty());
 }
 
 TEST_CASE_METHOD(Fixture, "connect() gives up on a board that does not answer")
@@ -71,7 +67,7 @@ TEST_CASE_METHOD(Fixture, "connect() gives up on a board that does not answer")
     REQUIRE_FALSE(info.has_value());
     CHECK(info.error().kind == weft::ErrorKind::Timeout);
     CHECK_THAT(info.error().message, ContainsSubstring("firmware installed"));
-    CHECK(fake.requestsOfType(WEFT_MSG_RESET).size() == 4);
+    CHECK(fake.requestsOfType(WEFT_MSG_IDENT_REQ).size() == 4); // IDENT_ATTEMPTS in board.cpp
     CHECK(board.session().requestsInFlight() == 0);
 }
 
@@ -218,12 +214,11 @@ TEST_CASE_METHOD(Fixture, "A timed out request is cancelled")
     REQUIRE(board.request(weft::CmdWriteDigital{.pin = 12}));
 }
 
-TEST_CASE_METHOD(Fixture, "shutdown() stops streams and resets the board")
+TEST_CASE_METHOD(Fixture, "shutdown() resets the board")
 {
     REQUIRE(board.connect());
     fake.requests.clear();
     board.shutdown();
-    REQUIRE(fake.requests.size() == 2);
-    CHECK(fake.requests[0].type == WEFT_MSG_STREAM_STOP);
-    CHECK(fake.requests[1].type == WEFT_MSG_RESET);
+    REQUIRE(fake.requests.size() == 1);
+    CHECK(fake.requests[0].type == WEFT_MSG_RESET);
 }
