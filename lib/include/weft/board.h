@@ -80,7 +80,11 @@ public:
     /** Start a new session: identify() the board, then reset it. */
     Result<BoardInfo> connect();
 
-    /** Send a request and wait for its reply. A NACK fails with ErrorKind::Rejected. */
+    /**
+     * Send @p command with Session::send() and wait for its reply, by default for
+     * SessionOptions::requestTimeout. A NACK fails with ErrorKind::Rejected, no reply in time
+     * with ErrorKind::Timeout.
+     */
     Result<ReplyValue> request(const Command &command);
     Result<ReplyValue> request(const Command &command, std::chrono::milliseconds timeout);
 

@@ -668,6 +668,11 @@ void Session::reset()
 
 Result<RequestId> Session::send(const Command &command, uint64_t tag)
 {
+    if (d->board.has_value()) {
+        if (auto r = validate(command, *d->board); !r)
+            return std::unexpected(r.error());
+    }
+
     const auto seq = d->queue(encode(command));
     if (!seq)
         return std::unexpected(seq.error());

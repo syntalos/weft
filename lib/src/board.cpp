@@ -87,49 +87,29 @@ Error withContext(Error error, std::string_view context)
     return error;
 }
 
-bool isAnalogOrUnused(PinMode mode)
-{
-    return mode == PinMode::Unused || mode == PinMode::AnalogIn;
-}
-
 } // namespace
 
 Result<void> validate(const BoardConfig &config, const BoardInfo &board)
 {
-    const auto invalid = [](std::string message) -> Result<void> {
-        return std::unexpected(makeError(ErrorKind::InvalidArgument, std::move(message)));
-    };
-
     for (const auto &p : config.pins) {
-        if (p.pin >= board.gpioCount)
-            return invalid(std::format("GPIO {} does not exist on this board", p.pin));
-        if (board.isReserved(p.pin))
-            return invalid(std::format("GPIO {} is reserved by the board", p.pin));
-        if (p.mode > PinMode::Pwm)
-            return invalid(std::format("GPIO {}: unknown pin mode {}", p.pin, static_cast<unsigned>(p.mode)));
-        if (p.mode == PinMode::AnalogIn && !board.adcChannelOfPin(p.pin).has_value())
-            return invalid(std::format("GPIO {} can not be an analog input", p.pin));
+        if (auto r = validate(p, board); !r)
+            return r;
     }
-
     if (!config.adc.has_value())
         return {};
 
     const auto &adc = *config.adc;
-    if (adc.channelMask == 0)
-        return invalid("No analog channels are selected for streaming");
-    if ((adc.channelMask & ~board.adcExtChannelMask) != 0)
-        return invalid(
-            std::format(
-                "Analog channels 0x{:x} can not be streamed by this board (available: 0x{:x})",
-                adc.channelMask & ~board.adcExtChannelMask,
-                board.adcExtChannelMask));
+    if (auto r = validate(adc, board); !r)
+        return r;
 
     // SET_ADC claims the pins of all streamed channels
     for (const auto &p : config.pins) {
         const auto channel = board.adcChannelOfPin(p.pin);
-        if (channel.has_value() && ((adc.channelMask >> *channel) & 1u) && !isAnalogOrUnused(p.mode))
-            return invalid(
-                std::format("GPIO {} is streamed as analog input, but configured as {}", p.pin, toString(p.mode)));
+        const bool streamed = channel.has_value() && ((adc.channelMask >> *channel) & 1u);
+        if (streamed && p.mode != PinMode::Unused && p.mode != PinMode::AnalogIn)
+            return std::unexpected(makeError(
+                ErrorKind::InvalidArgument,
+                std::format("GPIO {} is streamed as analog input, but configured as {}", p.pin, toString(p.mode))));
     }
     return {};
 }

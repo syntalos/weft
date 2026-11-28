@@ -170,6 +170,13 @@ TEST_CASE("ADC rate limit")
     CHECK(weft::maxAdcRateHz(info, 0x1) == 350000.0);
     CHECK(weft::maxAdcRateHz(info, 0x5) == 175000.0);
     CHECK(weft::maxAdcRateHz(info, 0) == 0.0);
+
+    // as on the board, the period of the highest rate passes when rounded down to whole nanoseconds
+    CHECK(validate(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2857}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2856}, info).has_value());
+    CHECK(validate(weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 5714}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 5713}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 0}, info).has_value());
 }
 
 TEST_CASE("PWM frequency range")
@@ -179,6 +186,23 @@ TEST_CASE("PWM frequency range")
     CHECK(range.minHz == 9);
     CHECK(range.maxHz == 75'000'000);
     CHECK(range.contains(weft::DEFAULT_PWM_FREQ_HZ));
+
+    // validate() checks the range the board reported in pwmMinFreqHz and pwmMaxFreqHz
+    const auto slow = validate(weft::CmdSetPinMode{.pin = 4, .mode = weft::PinMode::Pwm, .pwmFreqHz = 8}, info);
+    REQUIRE_FALSE(slow.has_value());
+    CHECK(slow.error().kind == weft::ErrorKind::InvalidArgument);
+    CHECK(slow.error().message.find("8 Hz") != std::string::npos);
+    CHECK(validate(weft::CmdSetPinMode{.pin = 4, .mode = weft::PinMode::Pwm, .pwmFreqHz = 9}, info).has_value());
+    CHECK(validate(weft::CmdSetPinMode{.pin = 4, .mode = weft::PinMode::Pwm}, info).has_value()); // default 1 kHz
+    CHECK(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 75'000'000}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 75'000'001}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 8}, info).has_value());
+    CHECK(validate(weft::CmdWritePwm{.pin = 4, .duty = 1}, info).has_value()); // keeps the frequency
+
+    // without a reported range, only the board checks
+    info.pwmMinFreqHz = 0;
+    info.pwmMaxFreqHz = 0;
+    CHECK(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 1}, info).has_value());
 }
 
 TEST_CASE("PWM timing in the board's ticks")

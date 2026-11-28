@@ -6,6 +6,8 @@
 
 #include "weft/messages.h"
 
+#include <algorithm>
+#include <bit>
 #include <format>
 
 #include "messages-private.h"
@@ -13,6 +15,123 @@
 
 namespace weft
 {
+
+using detail::makeError;
+
+namespace
+{
+
+Result<void> invalid(std::string message)
+{
+    return std::unexpected(makeError(ErrorKind::InvalidArgument, std::move(message)));
+}
+
+Result<void> validatePin(unsigned pin, const BoardInfo &board)
+{
+    if (pin >= board.gpioCount)
+        return invalid(std::format("GPIO {} does not exist on this board", pin));
+    if (board.isReserved(pin))
+        return invalid(std::format("GPIO {} is reserved by the board", pin));
+    return {};
+}
+
+Result<void> validateStreams(Streams streams)
+{
+    const auto mask = static_cast<unsigned>(streams);
+    if (mask == 0 || (mask & ~static_cast<unsigned>(Streams::All)) != 0)
+        return invalid(std::format("Invalid stream selection 0x{:x}", mask));
+    return {};
+}
+
+Result<void> validatePwmFrequency(unsigned pin, uint32_t freqHz, const BoardInfo &board)
+{
+    // same check as the board, skipped if the board reported no range
+    const auto range = pwmFrequencyRange(board);
+    if (range.maxHz > 0 && !range.contains(freqHz))
+        return invalid(
+            std::format(
+                "GPIO {}: a PWM frequency of {} Hz is not possible on this board (range: {} Hz to {} Hz)",
+                pin,
+                freqHz,
+                range.minHz,
+                range.maxHz));
+    return {};
+}
+
+Result<void> validateDuration(unsigned pin, uint32_t durationUs)
+{
+    if (durationUs == 0)
+        return invalid(std::format("GPIO {}: a pulse needs a duration", pin));
+    return {};
+}
+
+} // namespace
+
+Result<void> validate(const Command &command, const BoardInfo &board)
+{
+    return std::visit(
+        detail::Overloaded{
+            [&](const CmdSetPinMode &c) -> Result<void> {
+                if (auto r = validatePin(c.pin, board); !r)
+                    return r;
+                if (c.mode > PinMode::Pwm)
+                    return invalid(std::format("GPIO {}: unknown pin mode {}", c.pin, static_cast<unsigned>(c.mode)));
+                if (c.mode == PinMode::AnalogIn && !board.adcChannelOfPin(c.pin).has_value())
+                    return invalid(std::format("GPIO {} can not be an analog input", c.pin));
+                if (c.mode == PinMode::Pwm)
+                    return validatePwmFrequency(c.pin, c.pwmFreqHz != 0 ? c.pwmFreqHz : DEFAULT_PWM_FREQ_HZ, board);
+                return {};
+            },
+            [&](const CmdSetAdc &c) -> Result<void> {
+                if (c.channelMask == 0)
+                    return invalid("No analog channels are selected for streaming");
+                if ((c.channelMask & ~board.adcExtChannelMask) != 0)
+                    return invalid(
+                        std::format(
+                            "Analog channels 0x{:x} can not be streamed by this board (available: 0x{:x})",
+                            c.channelMask & ~board.adcExtChannelMask,
+                            board.adcExtChannelMask));
+                if (c.periodNs == 0)
+                    return invalid("The ADC sampling period must not be 0");
+                // same check as the board (see WeftMsgSetAdc), the minimum period is rounded down
+                // so a rate of exactly board.adcMaxRate passes
+                const auto nchan = static_cast<uint64_t>(std::popcount(c.channelMask));
+                if (board.adcMaxRate > 0 && c.periodNs < nchan * 1'000'000'000u / board.adcMaxRate)
+                    return invalid(
+                        std::format(
+                            "Sampling {} analog channel(s) at {:.1f} Hz each is too fast, "
+                            "at most {:.0f} Hz per channel can be streamed",
+                            nchan,
+                            1e9 / c.periodNs,
+                            maxAdcRateHz(board, c.channelMask)));
+                return {};
+            },
+            [&](const CmdWritePwm &c) -> Result<void> {
+                if (auto r = validatePin(c.pin, board); !r)
+                    return r;
+                if (c.freqHz != 0)
+                    return validatePwmFrequency(c.pin, c.freqHz, board);
+                return {};
+            },
+            [&](const CmdReadAnalog &c) -> Result<void> {
+                if (c.channel >= board.adcChannelCount)
+                    return invalid(std::format("ADC channel {} does not exist on this board", c.channel));
+                return {};
+            },
+            [&](const auto &c) -> Result<void> {
+                if constexpr (requires { c.streams; })
+                    return validateStreams(c.streams);
+                if constexpr (requires { c.pin; }) {
+                    if (auto r = validatePin(c.pin, board); !r)
+                        return r;
+                }
+                if constexpr (requires { c.durationUs; })
+                    return validateDuration(c.pin, c.durationUs);
+                return {};
+            },
+        },
+        command);
+}
 
 namespace detail
 {

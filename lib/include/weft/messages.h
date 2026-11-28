@@ -144,6 +144,13 @@ using Command = std::variant<
 /** Name of a command with its pin or ADC channel, for messages, e.g. "SET_PIN_MODE on GPIO 5". */
 std::string toString(const Command &command);
 
+/**
+ * Check a request against what a board can do, before sending it.
+ * The board's current pin modes are not known here, so the board may still reject it.
+ * Session::send() runs this check itself once the board has identified itself.
+ */
+Result<void> validate(const Command &command, const BoardInfo &board);
+
 /*
  * Replies
  */

@@ -208,6 +208,29 @@ TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
     CHECK(std::holds_alternative<weft::BoardInfo>(*handler.replies.at(0).result));
 }
 
+TEST_CASE_METHOD(Fixture, "Requests are validated once the board has identified itself")
+{
+    // the session has no BoardInfo yet, so the board rejects GPIO 30
+    const weft::CmdSetPinMode noSuchPin{.pin = 30, .mode = weft::PinMode::DigitalOut};
+    REQUIRE(session.send(noSuchPin));
+    REQUIRE(session.send(weft::CmdIdentify{}));
+    roundTrip();
+    REQUIRE(handler.replies.size() == 2);
+    CHECK(handler.replies[0].result.error().kind == weft::ErrorKind::Rejected);
+
+    const auto r = session.send(noSuchPin);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().kind == weft::ErrorKind::InvalidArgument);
+    CHECK_THAT(r.error().message, ContainsSubstring("GPIO 30 does not exist"));
+    CHECK_FALSE(session.send(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2000}).has_value());
+    CHECK_FALSE(session.hasPendingOutput());
+    CHECK(session.requestsInFlight() == 0);
+
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut}));
+    roundTrip();
+    CHECK(lastReply().result.has_value());
+}
+
 TEST_CASE_METHOD(Fixture, "The protocol version is read from IDENT replies of other major versions")
 {
     board.silent = true;
@@ -648,6 +671,7 @@ TEST_CASE_METHOD(Fixture, "SET_ADC is answered with the board's timing")
 {
     SECTION("the board rejects streams faster than it can carry")
     {
+        // not validated by the session, which has not seen the IDENT reply
         REQUIRE(session.send(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2000}));
         roundTrip();
         REQUIRE_FALSE(lastReply().result.has_value());
@@ -711,6 +735,7 @@ TEST_CASE_METHOD(Fixture, "PWM frequency changes are answered with the board's t
 
     SECTION("the board rejects frequencies it can not generate")
     {
+        // not validated by the session, which has not seen the IDENT reply
         REQUIRE(session.send(weft::CmdWritePwm{.pin = 12, .duty = 1, .freqHz = 75'000'001}));
         roundTrip();
         REQUIRE_FALSE(lastReply().result.has_value());

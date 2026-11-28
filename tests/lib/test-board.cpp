@@ -24,17 +24,23 @@ struct Fixture {
     RecordingHandler handler;
     weft::Board board{transport, handler};
 
-    weft::BoardConfig validConfig() const
+    static weft::BoardConfig validConfig()
     {
-        return weft::BoardConfig{
-            .pins =
-                {
-                    weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut},
-                    weft::CmdSetPinMode{.pin = 8, .mode = weft::PinMode::DigitalInPullUp, .debounceUs = 2000},
-                    weft::CmdSetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn},
-                },
-            .adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000000},
+        weft::BoardConfig config;
+        config.pins = {
+            weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut},
+            weft::CmdSetPinMode{.pin = 8, .mode = weft::PinMode::DigitalInPullUp, .debounceUs = 2000},
+            weft::CmdSetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn},
         };
+        config.adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000000};
+        return config;
+    }
+
+    void checkInvalid(const weft::Result<void> &r, std::string_view expected)
+    {
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().kind == weft::ErrorKind::InvalidArgument);
+        CHECK_THAT(r.error().message, ContainsSubstring(std::string(expected)));
     }
 };
 
@@ -114,28 +120,54 @@ TEST_CASE_METHOD(Fixture, "configure() reports the pin the board rejected")
     CHECK(fake.requestsOfType(WEFT_MSG_SET_ADC).empty());
 }
 
+TEST_CASE_METHOD(Fixture, "validate() catches requests the board can not do")
+{
+    REQUIRE(board.connect());
+    const auto &info = *board.session().boardInfo();
+    const auto check = [&](const weft::Command &command, std::string_view expected) {
+        checkInvalid(weft::validate(command, info), expected);
+    };
+
+    CHECK(weft::validate(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::Pwm}, info));
+    CHECK(weft::validate(weft::CmdIdentify{}, info));
+    CHECK(weft::validate(weft::CmdReadAnalog{.channel = 4}, info)); // the temperature sensor
+    check(weft::CmdSetPinMode{.pin = 30, .mode = weft::PinMode::DigitalOut}, "does not exist");
+    check(weft::CmdSetPinMode{.pin = 23, .mode = weft::PinMode::DigitalOut}, "reserved");
+    check(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::AnalogIn}, "can not be an analog input");
+    check(weft::CmdSetPinMode{.pin = 12, .mode = static_cast<weft::PinMode>(42)}, "unknown pin mode");
+    check(weft::CmdWriteDigital{.pin = 24}, "reserved");
+    check(weft::CmdPulseDigital{.pin = 12, .durationUs = 0}, "needs a duration");
+    check(weft::CmdReadAnalog{.channel = 5}, "ADC channel 5 does not exist");
+    check(weft::CmdStartStreams{.streams = static_cast<weft::Streams>(0)}, "Invalid stream selection");
+    check(weft::CmdSetAdc{.channelMask = 0, .periodNs = 1000000}, "No analog channels");
+    check(weft::CmdSetAdc{.channelMask = 0x8, .periodNs = 1000000}, "can not be streamed");
+    check(weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000}, "too fast");
+
+    // the ADC could do these, USB can not carry them
+    check(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2500}, "at most 350000 Hz per channel");
+    check(weft::CmdSetAdc{.channelMask = 0x7, .periodNs = 8000}, "at most 116667 Hz per channel");
+    // periods of the highest rate, rounded down to whole nanoseconds
+    CHECK(weft::validate(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2857}, info));
+    CHECK(weft::validate(weft::CmdSetAdc{.channelMask = 0x7, .periodNs = 8571}, info));
+}
+
 TEST_CASE_METHOD(Fixture, "validate() catches configurations the board can not do")
 {
     REQUIRE(board.connect());
     const auto &info = *board.session().boardInfo();
-    const auto check = [&](const weft::BoardConfig &config, std::string_view expected) {
-        const auto r = weft::validate(config, info);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().kind == weft::ErrorKind::InvalidArgument);
-        CHECK_THAT(r.error().message, ContainsSubstring(std::string(expected)));
-    };
-
     CHECK(weft::validate(validConfig(), info).has_value());
-    check({.pins = {{.pin = 30, .mode = weft::PinMode::DigitalOut}}}, "does not exist");
-    check({.pins = {{.pin = 23, .mode = weft::PinMode::DigitalOut}}}, "reserved");
-    check({.pins = {{.pin = 12, .mode = weft::PinMode::AnalogIn}}}, "can not be an analog input");
-    check({.pins = {{.pin = 12, .mode = static_cast<weft::PinMode>(42)}}}, "unknown pin mode");
-    check({.adc = weft::CmdSetAdc{.channelMask = 0, .periodNs = 1000000}}, "No analog channels");
-    check({.adc = weft::CmdSetAdc{.channelMask = 0x8, .periodNs = 1000000}}, "can not be streamed");
-    check(
-        {.pins = {{.pin = 27, .mode = weft::PinMode::DigitalOut}},
-         .adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000000}},
-        "GPIO 27 is streamed as analog input");
+
+    weft::BoardConfig badPin;
+    badPin.pins = {weft::CmdSetPinMode{.pin = 30, .mode = weft::PinMode::DigitalOut}};
+    checkInvalid(weft::validate(badPin, info), "does not exist");
+
+    weft::BoardConfig badRate;
+    badRate.adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000};
+    checkInvalid(weft::validate(badRate, info), "too fast");
+
+    weft::BoardConfig conflict = validConfig();
+    conflict.pins.push_back(weft::CmdSetPinMode{.pin = 27, .mode = weft::PinMode::DigitalOut});
+    checkInvalid(weft::validate(conflict, info), "GPIO 27 is streamed as analog input");
 }
 
 namespace
@@ -309,6 +341,18 @@ TEST_CASE_METHOD(Fixture, "A timed out request is cancelled")
 
     fake.silent = false;
     REQUIRE(board.request(weft::CmdWriteDigital{.pin = 12}));
+}
+
+TEST_CASE_METHOD(Fixture, "request() does not send what the board can not do")
+{
+    REQUIRE(board.connect());
+    fake.requests.clear();
+    const auto r = board.request(weft::CmdWriteDigital{.pin = 24, .level = true});
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().kind == weft::ErrorKind::InvalidArgument);
+    CHECK_THAT(r.error().message, ContainsSubstring("GPIO 24 is reserved"));
+    CHECK(fake.requests.empty());
+    CHECK(board.session().requestsInFlight() == 0);
 }
 
 TEST_CASE_METHOD(Fixture, "shutdown() resets the board")

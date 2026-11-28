@@ -139,8 +139,13 @@ public:
     /**
      * Queue a request.
      *
-     * Its reply ends up in SessionHandler::onReply(), carrying @p tag so callers can tell
-     * what the request was for. At most 256 requests, pings included, can be in flight.
+     * Once the session has seen the board's IDENT reply, the request is checked with
+     * validate() against that BoardInfo first, and fails with ErrorKind::InvalidArgument
+     * if the board can not do it. Before that, any request is queued.
+     *
+     * Its outcome ends up in SessionHandler::onReply(), together with the command and @p tag.
+     * At most 256 requests, pings included, can be in flight. If all sequence numbers are taken
+     * or the output queue is full, send() fails with ErrorKind::QueueFull.
      */
     Result<RequestId> send(const Command &command, uint64_t tag = 0);
 
