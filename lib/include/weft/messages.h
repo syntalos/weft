@@ -26,16 +26,17 @@
 namespace weft
 {
 
-static_assert(std::endian::native == std::endian::little, "the Weft wire format is little-endian, like all its hosts");
+// we are lazy and copy wire structs and ADC samples verbatim
+static_assert(std::endian::native == std::endian::little, "Weft only supports little-endian hosts");
 
 /*
  * Requests
  */
 
-/// Ask the board who it is; answered with a BoardInfo.
+/// Ask the board what it is. Answered with a BoardInfo.
 struct CmdIdentify {};
 
-/// Return the board to its power-on state and end the session.
+/// Return all pins to the unused state, stop all streams, drop the ADC configuration and end the session.
 struct CmdReset {};
 
 /// Reboot into the USB bootloader, for flashing new firmware.
@@ -50,8 +51,8 @@ struct CmdSetPinMode {
     uint8_t pin{0};
     PinMode mode{PinMode::Unused};
     Edges edges{Edges::Both};  ///< inputs: edges to report
-    bool reportInitial{false}; ///< inputs: report the level right after configuration
-    uint32_t debounceUs{0};    ///< inputs: ignore edges this long after a reported one
+    bool reportInitial{false}; ///< inputs: report the level when the digital stream starts (right away if it runs)
+    uint32_t debounceUs{0};    ///< inputs: ignore edges this long after a reported one, then report any change
     uint32_t pwmFreqHz{0};     ///< PWM: frequency, 0 = DEFAULT_PWM_FREQ_HZ, see pwmFrequencyRange()
 };
 

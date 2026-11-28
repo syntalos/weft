@@ -59,7 +59,7 @@ enum class DeviceError : uint8_t {
 };
 
 enum class PinMode : uint8_t {
-    Unused = 0,
+    Unused = 0, ///< input with the default pull-down, as after power-up
     DigitalIn = 1,
     DigitalInPullUp = 2,
     DigitalInPullDown = 3,
