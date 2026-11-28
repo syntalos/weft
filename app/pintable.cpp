@@ -11,8 +11,10 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <cmath>
 
 #include "plotutils.h"
 
@@ -25,6 +27,11 @@ constexpr double ADC_REFERENCE_V = 3.3;
 QString levelText(bool level)
 {
     return level ? QStringLiteral("<b>high</b>") : QStringLiteral("low");
+}
+
+QString dutyText(uint16_t duty)
+{
+    return QStringLiteral("%1 %").arg(Plot::formatNumber(duty * 100.0 / 65535.0, 1));
 }
 
 } // namespace
@@ -94,8 +101,6 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
         row.pwmFreq->setRange(static_cast<int>(pwmRange.minHz), static_cast<int>(pwmRange.maxHz));
         row.pwmFreq->setValue(1000);
         row.pwmFreq->setSuffix(tr(" Hz"));
-        for (auto *w : std::initializer_list<QWidget *>{row.edges, row.debounce, row.pwmFreq})
-            w->setEnabled(false);
 
         setCellWidget(gpio, ColMode, row.mode);
         setCellWidget(gpio, ColEdges, row.edges);
@@ -103,6 +108,7 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
         setCellWidget(gpio, ColPwmFreq, row.pwmFreq);
         setCellWidget(gpio, ColState, row.state);
         m_rows.append(row);
+        showMode(gpio);
 
         connect(row.mode, &QComboBox::currentIndexChanged, this, [this, gpio] {
             modeChanged(gpio);
@@ -136,18 +142,117 @@ uint16_t PinTable::analogChannelMask() const
     return mask;
 }
 
-void PinTable::setPinMode(int gpio, weft::PinMode mode)
+bool PinTable::setPinMode(int gpio, weft::PinMode mode)
 {
     if (gpio < 0 || gpio >= m_rows.size())
-        return;
-    auto *combo = m_rows[gpio].mode;
-    const int index = combo->findData(static_cast<int>(mode));
+        return false;
+    auto &row = m_rows[gpio];
+    const int index = row.mode->findData(static_cast<int>(mode));
     if (index < 0)
+        return false;
+    {
+        const QSignalBlocker blockMode(row.mode);
+        const QSignalBlocker blockEdges(row.edges);
+        row.mode->setCurrentIndex(index);
+        row.edges->setCurrentIndex(row.edges->findData(static_cast<int>(weft::Edges::Both)));
+        row.debounce->setValue(0);
+    }
+    modeChanged(gpio);
+    return true;
+}
+
+void PinTable::commandAnswered(
+    const weft::Command &command,
+    bool accepted,
+    const std::optional<weft::PwmTiming> &pwmTiming)
+{
+    int gpio = -1;
+    if (const auto *c = std::get_if<weft::CmdSetPinMode>(&command)) {
+        pinModeAnswered(*c, accepted);
+        gpio = c->pin;
+    } else if (const auto *c = std::get_if<weft::CmdWritePwm>(&command)) {
+        pwmAnswered(*c, accepted);
+        gpio = c->pin;
+    }
+    if (gpio >= 0 && pwmTiming.has_value())
+        showPwmTiming(gpio, *pwmTiming);
+}
+
+void PinTable::showPwmTiming(int gpio, const weft::PwmTiming &timing)
+{
+    if (gpio >= m_rows.size())
         return;
-    if (combo->currentIndex() == index)
-        sendPinMode(gpio); // make sure the board agrees
-    else
-        combo->setCurrentIndex(index);
+    auto &row = m_rows[gpio];
+    if (row.controlMode != weft::PinMode::Pwm)
+        return;
+    row.pwmFreq->setToolTip(tr("The board generates %1 Hz, with %2 duty steps.")
+                                .arg(QString::number(timing.frequencyHz(), 'f', 3))
+                                .arg(timing.dutySteps));
+}
+
+void PinTable::pinModeAnswered(const weft::CmdSetPinMode &command, bool accepted)
+{
+    const int gpio = command.pin;
+    if (gpio >= m_rows.size())
+        return;
+    auto &row = m_rows[gpio];
+    const auto mode = command.mode;
+    if (accepted) {
+        row.confirmedMode = mode;
+        row.confirmedSetup = command;
+        row.confirmedPwmFreqHz = command.pwmFreqHz;
+        row.confirmedDuty = 0;
+        // the board starts the new mode with its outputs off
+        if (mode != row.controlMode)
+            row.confirmedOutput = {};
+        return;
+    }
+
+    // stale reply, the row shows another mode by now
+    if (mode != row.controlMode)
+        return;
+    if (mode == row.confirmedMode) {
+        // only edges or debounce time changed, restore the confirmed ones
+        const QSignalBlocker blockEdges(row.edges);
+        const QSignalBlocker blockDebounce(row.debounce);
+        row.edges->setCurrentIndex(row.edges->findData(static_cast<int>(row.confirmedSetup.edges)));
+        row.debounce->setValue(static_cast<int>(row.confirmedSetup.debounceUs));
+        return;
+    }
+
+    // restore the confirmed mode, which the board kept along with its output state
+    {
+        const QSignalBlocker blocker(row.mode);
+        row.mode->setCurrentIndex(row.mode->findData(static_cast<int>(row.confirmedMode)));
+    }
+    row.output = row.confirmedOutput;
+    showMode(gpio);
+    if (weft::isDigitalInput(row.confirmedMode))
+        request(weft::CmdReadDigital{.pin = static_cast<uint8_t>(gpio)});
+    emit analogPinsChanged();
+}
+
+void PinTable::pwmAnswered(const weft::CmdWritePwm &command, bool accepted)
+{
+    const int gpio = command.pin;
+    if (gpio >= m_rows.size())
+        return;
+    auto &row = m_rows[gpio];
+    if (accepted) {
+        row.confirmedDuty = command.duty;
+        if (command.freqHz != 0)
+            row.confirmedPwmFreqHz = command.freqHz;
+        return;
+    }
+
+    if (row.controlMode != weft::PinMode::Pwm || row.confirmedMode != weft::PinMode::Pwm)
+        return;
+    {
+        const QSignalBlocker blocker(row.pwmFreq);
+        row.pwmFreq->setValue(static_cast<int>(row.confirmedPwmFreqHz));
+    }
+    row.output.duty = row.confirmedDuty;
+    rebuildControl(gpio);
 }
 
 weft::PinMode PinTable::modeOf(int gpio) const
@@ -164,18 +269,29 @@ void PinTable::request(const weft::Command &command)
 void PinTable::modeChanged(int gpio)
 {
     auto &row = m_rows[gpio];
-    const auto mode = modeOf(gpio);
-    row.edges->setEnabled(weft::isDigitalInput(mode));
-    row.debounce->setEnabled(weft::isDigitalInput(mode));
-    row.pwmFreq->setEnabled(mode == weft::PinMode::Pwm);
+    if (row.controlMode == row.confirmedMode)
+        row.confirmedOutput = row.output;
     row.output = {};
-    row.state->clear();
 
     sendPinMode(gpio);
-    rebuildControl(gpio);
+    showMode(gpio);
     if (weft::isDigitalInput(modeOf(gpio)))
         request(weft::CmdReadDigital{.pin = static_cast<uint8_t>(gpio)});
     emit analogPinsChanged();
+}
+
+void PinTable::showMode(int gpio)
+{
+    auto &row = m_rows[gpio];
+    const auto mode = modeOf(gpio);
+    row.controlMode = mode;
+    row.edges->setEnabled(weft::isDigitalInput(mode));
+    row.debounce->setEnabled(weft::isDigitalInput(mode));
+    row.pwmFreq->setEnabled(mode == weft::PinMode::Pwm);
+    if (mode != weft::PinMode::Pwm)
+        row.pwmFreq->setToolTip({});
+    row.state->clear();
+    rebuildControl(gpio);
 }
 
 void PinTable::sendPinMode(int gpio)
@@ -214,9 +330,10 @@ void PinTable::rebuildControl(int gpio)
     layout->setContentsMargins(2, 0, 2, 0);
 
     if (mode == weft::PinMode::DigitalOut) {
-        row.state->setText(levelText(false));
-        auto *toggle = new QPushButton(tr("Set high"));
+        row.state->setText(levelText(row.output.high));
+        auto *toggle = new QPushButton(row.output.high ? tr("Set low") : tr("Set high"));
         toggle->setCheckable(true);
+        toggle->setChecked(row.output.high);
         auto *pulse = new QPushButton(tr("Pulse"));
         pulse->setToolTip(tr("Pulse to the opposite level for the pulse length set above"));
         layout->addWidget(toggle);
@@ -231,15 +348,16 @@ void PinTable::rebuildControl(int gpio)
             request(weft::CmdPulseDigital{.pin = pin, .level = !m_rows[gpio].output.high, .durationUs = m_pulseUs});
         });
     } else if (mode == weft::PinMode::Pwm) {
-        row.state->setText(tr("0.0 %"));
+        row.state->setText(dutyText(row.output.duty));
         auto *slider = new QSlider(Qt::Horizontal);
         slider->setRange(0, 1000);
+        slider->setValue(static_cast<int>(std::lround(row.output.duty * 1000.0 / 65535.0)));
         slider->setToolTip(tr("Duty cycle"));
         layout->addWidget(slider);
         connect(slider, &QSlider::valueChanged, this, [this, gpio](int permille) {
             auto &r = m_rows[gpio];
             r.output.duty = static_cast<uint16_t>(std::lround(permille * 65535.0 / 1000.0));
-            r.state->setText(tr("%1 %").arg(Plot::formatNumber(permille / 10.0, 1)));
+            r.state->setText(dutyText(r.output.duty));
             sendPwm(gpio);
         });
     } else if (weft::isDigitalInput(mode)) {

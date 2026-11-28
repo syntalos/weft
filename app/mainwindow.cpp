@@ -203,6 +203,7 @@ QWidget *MainWindow::createPinsPage()
     connect(m_pinTable, &PinTable::analogPinsChanged, this, &MainWindow::adcSettingsChanged);
     connect(m_worker, &BoardWorker::digitalValue, m_pinTable, &PinTable::showDigitalValue);
     connect(m_worker, &BoardWorker::analogValue, m_pinTable, &PinTable::showAnalogValue);
+    connect(m_worker, &BoardWorker::commandAnswered, m_pinTable, &PinTable::commandAnswered);
     return page;
 }
 
@@ -443,9 +444,15 @@ void MainWindow::startLoopback()
         return;
     }
 
-    // goes through the pin table, so it shows the new modes; the worker sends everything in order
-    m_pinTable->setPinMode(params.outPin, weft::PinMode::DigitalOut);
-    m_pinTable->setPinMode(params.inPin, weft::PinMode::DigitalInPullDown);
+    // m_pinTable shows the new modes and sends their CmdSetPinMode, queued ahead of runLoopback()
+    if (!m_pinTable->setPinMode(params.outPin, weft::PinMode::DigitalOut)) {
+        showMessage(tr("GPIO %1 can not be a digital output on this board.").arg(params.outPin), true);
+        return;
+    }
+    if (!m_pinTable->setPinMode(params.inPin, weft::PinMode::DigitalInPullDown)) {
+        showMessage(tr("GPIO %1 can not be a digital input on this board.").arg(params.inPin), true);
+        return;
+    }
 
     m_loopbackRunning = true;
     m_lbProgress->setRange(0, params.count);

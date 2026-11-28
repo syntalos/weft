@@ -35,8 +35,18 @@ public:
     /** Bit mask of the ADC channels of all pins set to analog input. */
     uint16_t analogChannelMask() const;
 
-    /** Change a pin's mode from outside the table, e.g. for the loopback test. */
-    void setPinMode(int gpio, weft::PinMode mode);
+    /**
+     * Set the mode of @p gpio and send it to the board, with both edges reported and no debounce.
+     * Used by the loopback test. False if @p gpio does not exist or can not have @p mode.
+     */
+    bool setPinMode(int gpio, weft::PinMode mode);
+
+    /**
+     * Handle the board's reply to a CmdSetPinMode or CmdWritePwm, other commands are ignored.
+     * A rejected change is undone in the table, as the board keeps its previous settings.
+     * @p pwmTiming is the PWM timing the board picked, if it reported one.
+     */
+    void commandAnswered(const weft::Command &command, bool accepted, const std::optional<weft::PwmTiming> &pwmTiming);
 
     void showDigitalEvents(const QList<weft::DigitalEvent> &events);
     void showDigitalValue(int gpio, bool level);
@@ -69,11 +79,21 @@ private:
         QSpinBox *debounce{nullptr};
         QSpinBox *pwmFreq{nullptr};
         QLabel *state{nullptr};
+        weft::PinMode controlMode{weft::PinMode::Unused};   ///< the mode the row's controls are made for
+        weft::PinMode confirmedMode{weft::PinMode::Unused}; ///< the mode the board accepted last
+        weft::CmdSetPinMode confirmedSetup{};                  ///< the CmdSetPinMode the board accepted last
+        uint32_t confirmedPwmFreqHz{0};
+        uint16_t confirmedDuty{0};
         OutputState output{};
+        OutputState confirmedOutput{}; ///< output of confirmedSetup.mode, restored if a new mode is rejected
     };
 
+    void pinModeAnswered(const weft::CmdSetPinMode &command, bool accepted);
+    void pwmAnswered(const weft::CmdWritePwm &command, bool accepted);
+    void showPwmTiming(int gpio, const weft::PwmTiming &timing);
     weft::PinMode modeOf(int gpio) const;
     void modeChanged(int gpio);
+    void showMode(int gpio);
     void sendPinMode(int gpio);
     void sendPwm(int gpio);
     void rebuildControl(int gpio);

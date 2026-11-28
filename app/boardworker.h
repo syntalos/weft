@@ -76,6 +76,8 @@ signals:
     void analogData(const AnalogChunk &chunk);
     void digitalValue(int gpio, bool level);
     void analogValue(int channel, int value);
+    /// the board's answer to a CmdSetPinMode or CmdWritePwm, with pwmTiming for a PWM mode or a new freqHz
+    void commandAnswered(const weft::Command &command, bool accepted, const std::optional<weft::PwmTiming> &pwmTiming);
     /// the board's answer to a CmdSetAdc, from configureAdc() or startStreams()
     void adcAnswered(const AdcAnswer &answer);
     void linkStats(const LinkStats &stats);

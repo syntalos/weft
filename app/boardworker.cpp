@@ -222,7 +222,13 @@ void BoardWorker::handleReply(const weft::Command &command, uint64_t tag, const 
     if (!result)
         emit message(qstr(result.error().message), true);
 
-    if (const auto *adc = std::get_if<weft::CmdSetAdc>(&command)) {
+    if (std::holds_alternative<weft::CmdSetPinMode>(command) || std::holds_alternative<weft::CmdWritePwm>(command)) {
+        std::optional<weft::PwmTiming> pwmTiming;
+        if (result)
+            if (const auto *t = std::get_if<weft::PwmTiming>(&*result))
+                pwmTiming = *t;
+        emit commandAnswered(command, result.has_value(), pwmTiming);
+    } else if (const auto *adc = std::get_if<weft::CmdSetAdc>(&command)) {
         AdcAnswer answer{.channelMask = adc->channelMask, .requestedPeriodNs = adc->periodNs};
         if (result)
             answer.timing = std::get<weft::AdcTiming>(*result);
