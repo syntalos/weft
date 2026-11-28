@@ -36,6 +36,7 @@
 #ifndef WEFT_PROTOCOL_H
 #define WEFT_PROTOCOL_H
 
+#include <assert.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -46,10 +47,13 @@ extern "C" {
 #define WEFT_PROTO_VERSION_MINOR 0
 
 #define WEFT_MAX_PAYLOAD 1024
+
 /* unencoded frame body: TYPE + SEQ + payload + CRC */
-#define WEFT_MAX_RAW (WEFT_MAX_PAYLOAD + 3)
-/* COBS adds one byte per 254, plus the two delimiter zeros */
-#define WEFT_ENCODED_MAX(payload_len) ((payload_len) + 3 + 1 + ((payload_len) + 3) / 254 + 2)
+#define WEFT_RAW_LEN(payload_len) ((payload_len) + 3)
+#define WEFT_MAX_RAW              WEFT_RAW_LEN(WEFT_MAX_PAYLOAD)
+
+/* COBS overhead (one code byte, plus one per 254 bytes) and the two delimiter zeros */
+#define WEFT_ENCODED_MAX(payload_len) (WEFT_RAW_LEN(payload_len) + 1 + WEFT_RAW_LEN(payload_len) / 254 + 2)
 #define WEFT_MAX_FRAME                WEFT_ENCODED_MAX(WEFT_MAX_PAYLOAD)
 
 #define WEFT_USB_VID     0x2E8A
@@ -112,6 +116,7 @@ typedef enum {
     WEFT_ERROR_NOT_SUPPORTED = 11,     /* e.g. starting the ADC stream before SET_ADC */
     WEFT_ERROR_BUSY = 12,              /* pin or ADC is in use by the running ADC stream */
     WEFT_ERROR_BAD_VALUE = 13,         /* a payload field is out of range */
+    WEFT_ERROR_LAST = WEFT_ERROR_BAD_VALUE
 } WeftError;
 
 typedef enum {
@@ -150,6 +155,7 @@ typedef enum {
     WEFT_CHIP_RP2040 = 1,
     WEFT_CHIP_RP2350A = 2,
     WEFT_CHIP_RP2350B = 3,
+    WEFT_CHIP_LAST = WEFT_CHIP_RP2350B
 } WeftChip;
 
 typedef enum {
@@ -157,6 +163,7 @@ typedef enum {
     WEFT_LOG_INFO = 1,
     WEFT_LOG_WARNING = 2,
     WEFT_LOG_ERROR = 3,
+    WEFT_LOG_LAST = WEFT_LOG_ERROR
 } WeftLogLevel;
 
 /*
@@ -342,30 +349,23 @@ typedef struct WEFT_PACKED {
 } WeftMsgEventOverflow;
 
 /* compile-time layout checks */
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L || defined(__cplusplus)
-#ifdef __cplusplus
-#define WEFT_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
-#else
-#define WEFT_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
-#endif
-WEFT_STATIC_ASSERT(sizeof(WeftMsgSetPinMode) == 8, "set_pin_mode size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgSetAdc) == 8, "set_adc size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgWriteDigital) == 12, "write_digital size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgWritePwm) == 16, "write_pwm size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgPulseDigital) == 16, "pulse_digital size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgPulsePwm) == 16, "pulse_pwm size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgPing) == 8, "ping size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgReset) == 4, "reset size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgIdentReply) == 52, "ident_reply size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgAck) == 1, "ack size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgNack) == 2, "nack size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgDigitalEvent) == 12, "digital_event size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgAdcBlockHdr) == 20, "adc_block_hdr size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgAdcOnce) == 12, "adc_once size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgDigitalOnce) == 12, "digital_once size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgPong) == 24, "pong size");
-WEFT_STATIC_ASSERT(sizeof(WeftMsgEventOverflow) == 4, "event_overflow size");
-#endif
+static_assert(sizeof(WeftMsgSetPinMode) == 8, "set_pin_mode size");
+static_assert(sizeof(WeftMsgSetAdc) == 8, "set_adc size");
+static_assert(sizeof(WeftMsgWriteDigital) == 12, "write_digital size");
+static_assert(sizeof(WeftMsgWritePwm) == 16, "write_pwm size");
+static_assert(sizeof(WeftMsgPulseDigital) == 16, "pulse_digital size");
+static_assert(sizeof(WeftMsgPulsePwm) == 16, "pulse_pwm size");
+static_assert(sizeof(WeftMsgPing) == 8, "ping size");
+static_assert(sizeof(WeftMsgReset) == 4, "reset size");
+static_assert(sizeof(WeftMsgIdentReply) == 52, "ident_reply size");
+static_assert(sizeof(WeftMsgAck) == 1, "ack size");
+static_assert(sizeof(WeftMsgNack) == 2, "nack size");
+static_assert(sizeof(WeftMsgDigitalEvent) == 12, "digital_event size");
+static_assert(sizeof(WeftMsgAdcBlockHdr) == 20, "adc_block_hdr size");
+static_assert(sizeof(WeftMsgAdcOnce) == 12, "adc_once size");
+static_assert(sizeof(WeftMsgDigitalOnce) == 12, "digital_once size");
+static_assert(sizeof(WeftMsgPong) == 24, "pong size");
+static_assert(sizeof(WeftMsgEventOverflow) == 4, "event_overflow size");
 
 #ifdef __cplusplus
 }
