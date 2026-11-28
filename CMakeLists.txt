@@ -16,6 +16,9 @@ set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}" CACHE PATH "Location of the Raspberry Pi
 if(NOT PICO_SDK_PATH AND EXISTS /usr/src/pico-sdk)
     set_property(CACHE PICO_SDK_PATH PROPERTY VALUE /usr/src/pico-sdk)
 endif()
+if(NOT DEFINED PICO_SDK_FETCH_FROM_GIT AND DEFINED ENV{PICO_SDK_FETCH_FROM_GIT})
+    set(PICO_SDK_FETCH_FROM_GIT $ENV{PICO_SDK_FETCH_FROM_GIT})
+endif()
 
 set(FIRMWARE_BOARD "" CACHE STRING "Only build the firmware, for this Pico board (e.g. pico2)")
 if(FIRMWARE_BOARD)
