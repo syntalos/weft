@@ -132,13 +132,21 @@ static void
 wf_dma_mode_stop(void)
 {
     adc_run(false);
+    adc_fifo_setup(false, false, 0, false, false); /* DREQ off */
     irq_set_enabled(DMA_IRQ_0, false);
+
+    /* clear EN before the abort, so a completing channel can not trigger its chained partner (see RP2350-E5) */
+    const uint32_t mask = (1u << g_dma_ch[0]) | (1u << g_dma_ch[1]);
+    for (uint i = 0; i < 2; i++)
+        hw_clear_bits(&dma_hw->ch[g_dma_ch[i]].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    dma_hw->abort = mask;
+    while (dma_hw->abort & mask)
+        tight_loop_contents();
+
     for (uint i = 0; i < 2; i++) {
-        dma_channel_abort(g_dma_ch[i]);
         dma_channel_acknowledge_irq0(g_dma_ch[i]);
         dma_channel_set_irq0_enabled(g_dma_ch[i], false);
     }
-    adc_fifo_setup(false, false, 0, false, false);
     adc_fifo_drain();
     adc_set_round_robin(0);
 }
