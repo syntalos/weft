@@ -46,11 +46,11 @@ public:
 /**
  * Serial port to a board on Linux and other POSIX systems.
  *
- * The port is opened exclusively, so programs like ModemManager can not probe it while we
- * use it, and with HUPCL set, so closing it drops DTR and returns the board to a safe state.
- *
- * Besides the blocking Transport API, the port can be driven from a poll() loop: watch fd(),
- * then use readAvailable() and writeSome(), which never block.
+ * Opened exclusively (keeps ModemManager away) and with HUPCL, so closing the port drops
+ * DTR, which ends a streaming session on the board. For poll() loops, watch fd() and use the
+ * non-blocking readAvailable() and writeSome(). readAvailable() just returns 0 once the board
+ * was unplugged, so poll() loops have to check for POLLHUP and POLLERR, see weft.h. read()
+ * fails with ErrorKind::Disconnected then.
  */
 class SerialPort final : public Transport
 {
@@ -60,7 +60,11 @@ public:
     SerialPort(const SerialPort &) = delete;
     SerialPort &operator=(const SerialPort &) = delete;
 
-    /** Open a port, e.g. "/dev/ttyACM0". A port that is still open is closed first. */
+    /**
+     * Open a port, e.g. "/dev/ttyACM0". A port that is still open is closed first.
+     * Fails with ErrorKind::Busy if another program has the port open exclusively, e.g.
+     * ModemManager probing a board that was just plugged in.
+     */
     Result<void> open(const std::string &path);
     void close();
     bool isOpen() const;
@@ -69,7 +73,7 @@ public:
     /** The non-blocking file descriptor, -1 if the port is closed. */
     int fd() const;
 
-    /** Read what is available right now; 0 if nothing is. */
+    /** Read what is available right now, 0 if nothing is or the port hung up. */
     Result<size_t> readAvailable(std::span<std::byte> buffer);
 
     /** Write as much as the port takes right now. */

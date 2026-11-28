@@ -97,7 +97,8 @@ enum class LogLevel : uint8_t {
 enum class ErrorKind : uint8_t {
     Io,              ///< reading from or writing to the port failed
     Disconnected,    ///< the board went away
-    Timeout,         ///< the board did not answer in time
+    Busy,            ///< another program has the port open, a later retry may work
+    Timeout,         ///< the board did not answer or take data in time
     Rejected,        ///< the board answered with NACK, see Error::deviceError
     BadReply,        ///< the board sent a reply that does not fit the request
     Incompatible,    ///< the board speaks a different major protocol version

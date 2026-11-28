@@ -25,11 +25,6 @@ using detail::makeError;
 namespace
 {
 
-std::string errnoText(int err)
-{
-    return std::strerror(err);
-}
-
 /// errno values that mean the board is gone
 bool isDisconnect(int err)
 {
@@ -38,9 +33,37 @@ bool isDisconnect(int err)
 
 Error ioError(const std::string &what, int err)
 {
+    if (err == EBUSY)
+        return makeError(
+            ErrorKind::Busy,
+            std::format(
+                "{}: {}. Is another program (e.g. Weft Workbench, weft-cli or ModemManager) using the board?",
+                what,
+                std::strerror(err)));
     return makeError(
         isDisconnect(err) ? ErrorKind::Disconnected : ErrorKind::Io,
-        std::format("{}: {}", what, errnoText(err)));
+        std::format("{}: {}", what, std::strerror(err)));
+}
+
+std::unexpected<Error> notOpenError()
+{
+    return std::unexpected(makeError(ErrorKind::Io, "The serial port is not open"));
+}
+
+/// run a non-blocking read() or write(), restarting on EINTR, 0 if it would block
+template<typename F>
+Result<size_t> retryIo(F op, const char *what)
+{
+    for (;;) {
+        const ssize_t n = op();
+        if (n >= 0)
+            return static_cast<size_t>(n);
+        if (errno == EINTR)
+            continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return 0;
+        return std::unexpected(ioError(what, errno));
+    }
 }
 
 /// poll() @p fd for @p events, restarting on EINTR, 0 on timeout and ErrorKind::Disconnected on a hangup
@@ -88,7 +111,7 @@ Result<void> SerialPort::open(const std::string &path)
         return std::unexpected(ioError(std::format("{} {}", what, path), err));
     };
 
-    // nobody else (e.g. ModemManager) may open the port while we use it
+    // keep ModemManager & co. away
     if (::ioctl(fd, TIOCEXCL) != 0)
         return fail("Unable to get exclusive access to");
 
@@ -96,14 +119,14 @@ Result<void> SerialPort::open(const std::string &path)
     if (::tcgetattr(fd, &tio) != 0)
         return fail("Unable to read the terminal settings of");
     ::cfmakeraw(&tio);
-    tio.c_cflag |= CLOCAL | CREAD | HUPCL; // HUPCL: dropping DTR on close resets the board
+    tio.c_cflag |= CLOCAL | CREAD | HUPCL; // HUPCL: drop DTR on close, which ends a streaming session
     tio.c_cc[VMIN] = 0;
     tio.c_cc[VTIME] = 0;
     ::cfsetspeed(&tio, B115200); // irrelevant for USB CDC, but keeps the settings sane
     if (::tcsetattr(fd, TCSANOW, &tio) != 0)
         return fail("Unable to configure");
 
-    // opening the port raises DTR already, but be explicit: the board only talks while it is set
+    // the board only talks while DTR is set
     int dtr = TIOCM_DTR;
     ::ioctl(fd, TIOCMBIS, &dtr);
     ::tcflush(fd, TCIOFLUSH);
@@ -140,34 +163,24 @@ int SerialPort::fd() const
 Result<size_t> SerialPort::readAvailable(std::span<std::byte> buffer)
 {
     if (m_fd < 0)
-        return std::unexpected(makeError(ErrorKind::Io, "The serial port is not open"));
-    for (;;) {
-        // with VMIN = VTIME = 0, an empty port reads as 0 bytes (a hangup shows up in poll())
-        const ssize_t n = ::read(m_fd, buffer.data(), buffer.size());
-        if (n >= 0)
-            return static_cast<size_t>(n);
-        if (errno == EINTR)
-            continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            return 0;
-        return std::unexpected(ioError("Unable to read from the board", errno));
-    }
+        return notOpenError();
+    // an empty port reads as 0 bytes, hangups are reported by poll()
+    return retryIo(
+        [&] {
+            return ::read(m_fd, buffer.data(), buffer.size());
+        },
+        "Unable to read from the board");
 }
 
 Result<size_t> SerialPort::writeSome(std::span<const std::byte> data)
 {
     if (m_fd < 0)
-        return std::unexpected(makeError(ErrorKind::Io, "The serial port is not open"));
-    for (;;) {
-        const ssize_t n = ::write(m_fd, data.data(), data.size());
-        if (n >= 0)
-            return static_cast<size_t>(n);
-        if (errno == EINTR)
-            continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            return 0;
-        return std::unexpected(ioError("Unable to write to the board", errno));
-    }
+        return notOpenError();
+    return retryIo(
+        [&] {
+            return ::write(m_fd, data.data(), data.size());
+        },
+        "Unable to write to the board");
 }
 
 Result<size_t> SerialPort::write(std::span<const std::byte> data, std::chrono::milliseconds timeout)
@@ -186,7 +199,7 @@ Result<size_t> SerialPort::write(std::span<const std::byte> data, std::chrono::m
 Result<size_t> SerialPort::read(std::span<std::byte> buffer, std::chrono::milliseconds timeout)
 {
     if (m_fd < 0)
-        return std::unexpected(makeError(ErrorKind::Io, "The serial port is not open"));
+        return notOpenError();
     const auto ready = pollOne(m_fd, POLLIN, timeout);
     if (!ready)
         return std::unexpected(ready.error());
