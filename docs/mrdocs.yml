@@ -1,0 +1,15 @@
+# MrDocs configuration for the libweft API reference.
+
+source-root: ..
+compilation-database: ../lib/CMakeLists.txt
+
+# only the public headers; lib/src and protocol/ stay out
+input:
+  - ../lib/include
+recursive: true
+file-patterns:
+  - '*.h'
+
+generator: html
+multipage: true
+output: ../build/docs

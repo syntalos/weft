@@ -6,6 +6,13 @@
 
 #pragma once
 
+#include "board.h"
+#include "clockfilter.h"
+#include "messages.h"
+#include "session.h"
+#include "transport.h"
+#include "types.h"
+
 /**
  * Host library for Weft boards.
  *
@@ -22,10 +29,6 @@
  *
  * Nothing here is thread-safe, so use each object from one thread at a time.
  */
-
-#include "board.h"
-#include "clockfilter.h"
-#include "messages.h"
-#include "session.h"
-#include "transport.h"
-#include "types.h"
+namespace weft
+{
+} // namespace weft

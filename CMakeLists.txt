@@ -36,6 +36,7 @@ project(Weft
 option(FIRMWARE "Build the firmware for the boards in FIRMWARE_BOARDS" ON)
 option(GUI "Build Weft Workbench (needs Qt 6)" ON)
 option(TESTS "Build the unit tests" ON)
+option(DOCS "Add a docs target for the libweft API documentation, if MrDocs is installed" ON)
 option(SANITIZE "Build the host code with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 set(FIRMWARE_BOARDS "pico;pico2" CACHE STRING "Pico boards to build the firmware for")
 
@@ -54,6 +55,9 @@ endif()
 if(TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+if(DOCS)
+    add_subdirectory(docs)
 endif()
 
 if(FIRMWARE)

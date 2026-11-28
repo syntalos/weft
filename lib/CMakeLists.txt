@@ -39,6 +39,12 @@ set_target_properties(weft PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
+# MrDocs configures this project with MRDOCS_BUILD set, see docs/mrdocs.yml
+if(MRDOCS_BUILD)
+    add_library(weft-docs OBJECT ${CMAKE_CURRENT_LIST_DIR}/../docs/mrdocs.cpp)
+    target_link_libraries(weft-docs PRIVATE weft)
+endif()
+
 # warnings for standalone builds, the top-level Weft project enables them for all host code
 if(PROJECT_IS_TOP_LEVEL AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(weft-protocol PRIVATE -Wall -Wextra)
