@@ -78,10 +78,10 @@ typedef enum {
     /* host -> device requests, answered with ACK or NACK unless noted otherwise */
     WEFT_MSG_IDENT_REQ = 0x01,         /* no payload, reply: IDENT_REPLY */
     WEFT_MSG_RESET = 0x02,             /* WeftMsgReset */
-    WEFT_MSG_SET_PIN_MODE = 0x03,      /* WeftMsgSetPinMode */
-    WEFT_MSG_SET_ADC = 0x04,           /* WeftMsgSetAdc */
+    WEFT_MSG_SET_PIN_MODE = 0x03,      /* WeftMsgSetPinMode, reply for PWM: PWM_CONFIG or NACK */
+    WEFT_MSG_SET_ADC = 0x04,           /* WeftMsgSetAdc, reply: ADC_CONFIG or NACK */
     WEFT_MSG_WRITE_DIGITAL = 0x05,     /* WeftMsgWriteDigital */
-    WEFT_MSG_WRITE_PWM = 0x06,         /* WeftMsgWritePwm */
+    WEFT_MSG_WRITE_PWM = 0x06,         /* WeftMsgWritePwm, reply with freq_hz: PWM_CONFIG or NACK */
     WEFT_MSG_PULSE_DIGITAL = 0x07,     /* WeftMsgPulseDigital */
     WEFT_MSG_PULSE_PWM = 0x08,         /* WeftMsgPulsePwm */
     WEFT_MSG_READ_ANALOG_ONCE = 0x09,  /* WeftMsgReadAnalogOnce, reply: ADC_ONCE or NACK */
@@ -98,6 +98,8 @@ typedef enum {
     WEFT_MSG_ADC_ONCE = 0x85,     /* WeftMsgAdcOnce */
     WEFT_MSG_PONG = 0x86,         /* WeftMsgPong */
     WEFT_MSG_DIGITAL_ONCE = 0x89, /* WeftMsgDigitalOnce */
+    WEFT_MSG_ADC_CONFIG = 0x8A,   /* WeftMsgAdcConfig */
+    WEFT_MSG_PWM_CONFIG = 0x8B,   /* WeftMsgPwmConfig */
 
     /* device -> host unsolicited messages (SEQ is a rolling device counter) */
     WEFT_MSG_DIGITAL_EVENT = 0x83,  /* WeftMsgDigitalEvent */
@@ -190,14 +192,21 @@ typedef struct WEFT_PACKED {
      * Inputs: debounce time in µs (0 = none). Edges within this time after a reported edge
      * are ignored. If the level changed during that time, the change is reported once the
      * time has passed, stamped with the time of the last ignored edge.
-     * PWM: frequency in Hz (0 = 1 kHz).
+     * PWM: frequency in Hz (0 = WEFT_PWM_DEFAULT_FREQ_HZ), from pwm_min_freq_hz to
+     * pwm_max_freq_hz, otherwise BAD_VALUE. Answered with PWM_CONFIG.
      */
     uint32_t param;
 } WeftMsgSetPinMode;
 
+#define WEFT_PWM_DEFAULT_FREQ_HZ 1000
+
 /*
  * Configures the ADC stream. The pins of all selected channels are switched to analog
  * input. Rejected with BUSY while the ADC stream runs.
+ *
+ * The board picks the period closest to period_ns that it can sample at, and answers with
+ * ADC_CONFIG. Periods shorter than channels × 10⁹ / adc_max_rate ns (rounded down) are
+ * rejected with BAD_RATE, as are periods the ADC can not do at all.
  */
 typedef struct WEFT_PACKED {
     uint16_t channel_mask;  /* channels to sample, a subset of adc_ext_channel_mask */
@@ -215,8 +224,14 @@ typedef struct WEFT_PACKED {
 typedef struct WEFT_PACKED {
     uint8_t pin;
     uint8_t _pad;
-    uint16_t duty;    /* 0..65535 */
-    uint32_t freq_hz; /* new slice frequency, applied together with the duty; 0 = keep */
+    uint16_t duty; /* 0..65535 */
+    /*
+     * New slice frequency in Hz, applied together with the duty (0 = keep the current one).
+     * A non-zero freq_hz is checked like in SET_PIN_MODE, and the request is then answered with
+     * PWM_CONFIG. A scheduled frequency change is skipped if another PWM pin joined the slice
+     * in the meantime.
+     */
+    uint32_t freq_hz;
     uint64_t exec_at_us;
 } WeftMsgWritePwm;
 
@@ -287,10 +302,44 @@ typedef struct WEFT_PACKED {
     uint8_t adc_base_pin; /* GPIO of ADC channel 0 */
     uint8_t _pad;
     uint8_t unique_id[8];
-    char board[16]; /* NUL-padded board name, e.g. "pico2" */
-    uint32_t sys_clock_hz;
+    char board[16];             /* NUL-padded board name, e.g. "pico2" */
+    uint32_t sys_clock_hz;      /* for information only, the board reports its timings itself */
     uint64_t reserved_pin_mask; /* pins the board refuses to configure (BAD_PIN) */
+    /*
+     * Highest rate in samples per second, summed over all streamed channels, that the board
+     * can stream without loss. It is limited by the ADC or by the USB link. SET_ADC rejects
+     * faster streams with BAD_RATE.
+     */
+    uint32_t adc_max_rate;
+    /* PWM frequencies the board can generate in Hz, SET_PIN_MODE and WRITE_PWM reject others with BAD_VALUE */
+    uint32_t pwm_min_freq_hz;
+    uint32_t pwm_max_freq_hz;
 } WeftMsgIdentReply;
+
+/*
+ * Reply to SET_ADC: the sampling timing the board uses. Times are in ticks of
+ * 1 / ticks_per_us µs, which the board chooses so that its periods are whole numbers of
+ * ticks. In an ADC block, the sample in column c of row r is taken
+ * period_ticks × r + column_ticks × c ticks after t_first_us.
+ */
+typedef struct WEFT_PACKED {
+    uint64_t period_ticks; /* exact per-channel sampling period */
+    uint32_t ticks_per_us;
+    uint32_t column_ticks; /* time between the samples of two neighbouring columns of a row */
+    uint32_t period_ns;    /* period_ticks rounded to whole ns, as in WeftMsgAdcBlockHdr */
+} WeftMsgAdcConfig;
+
+/*
+ * Reply to SET_PIN_MODE (PWM) and WRITE_PWM with a frequency: the PWM timing the board uses
+ * for the requested frequency. The period is period_ticks / ticks_per_s seconds, which the
+ * board chooses so that the period is a whole number of ticks. The output is high for
+ * duty × duty_steps / 65535 (rounded down) of the duty_steps steps of a period.
+ */
+typedef struct WEFT_PACKED {
+    uint64_t ticks_per_s;
+    uint32_t period_ticks; /* exact PWM period */
+    uint32_t duty_steps;
+} WeftMsgPwmConfig;
 
 typedef struct WEFT_PACKED {
     uint8_t req_type;
@@ -360,7 +409,9 @@ static_assert(sizeof(WeftMsgPulseDigital) == 16, "pulse_digital size");
 static_assert(sizeof(WeftMsgPulsePwm) == 16, "pulse_pwm size");
 static_assert(sizeof(WeftMsgPing) == 8, "ping size");
 static_assert(sizeof(WeftMsgReset) == 4, "reset size");
-static_assert(sizeof(WeftMsgIdentReply) == 52, "ident_reply size");
+static_assert(sizeof(WeftMsgIdentReply) == 64, "ident_reply size");
+static_assert(sizeof(WeftMsgAdcConfig) == 20, "adc_config size");
+static_assert(sizeof(WeftMsgPwmConfig) == 16, "pwm_config size");
 static_assert(sizeof(WeftMsgAck) == 1, "ack size");
 static_assert(sizeof(WeftMsgNack) == 2, "nack size");
 static_assert(sizeof(WeftMsgDigitalEvent) == 12, "digital_event size");
