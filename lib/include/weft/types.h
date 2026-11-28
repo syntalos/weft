@@ -16,9 +16,8 @@
 /*
  * Basic types of the Weft host library.
  *
- * The values of all enums are the wire values from protocol/weft-protocol.h. The C header
- * is not included here, so its macros and packed structs stay out of programs that use
- * this library.
+ * Enum values are the wire values from protocol/weft-protocol.h, so they convert with a cast.
+ * types.cpp checks that they match, and that the protocol has no values they lack.
  */
 namespace weft
 {
@@ -83,7 +82,7 @@ enum class DeviceError : uint8_t {
     UnknownType = 10,
     NotSupported = 11,
     Busy = 12,
-    BadValue = 13,
+    BadValue = 13, ///< highest known code
 };
 
 enum class PinMode : uint8_t {
@@ -93,7 +92,7 @@ enum class PinMode : uint8_t {
     DigitalInPullDown = 3,
     DigitalOut = 4,
     AnalogIn = 5,
-    Pwm = 6,
+    Pwm = 6, ///< highest known mode
 };
 
 /// Which edges of a digital input are reported.
@@ -111,16 +110,11 @@ enum class Streams : uint8_t {
     All = 3,
 };
 
-constexpr Streams operator|(Streams a, Streams b)
-{
-    return static_cast<Streams>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
-}
-
 enum class Chip : uint8_t {
     Unknown = 0,
     RP2040 = 1,
     RP2350A = 2,
-    RP2350B = 3,
+    RP2350B = 3, ///< highest known chip
 };
 
 enum class LogLevel : uint8_t {

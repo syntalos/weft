@@ -16,7 +16,8 @@
 namespace weft
 {
 
-// the C++ enums mirror the wire values of the C protocol header
+// the public constants and enums mirror weft-protocol.h, and the checks against the *_LAST
+// values fail once the protocol gains a value an enum lacks
 static_assert(PROTOCOL_VERSION_MAJOR == WEFT_PROTO_VERSION_MAJOR);
 static_assert(PROTOCOL_VERSION_MINOR == WEFT_PROTO_VERSION_MINOR);
 static_assert(USB_VID == WEFT_USB_VID && USB_PID == WEFT_USB_PID);
@@ -46,29 +47,57 @@ static_assert(static_cast<uint8_t>(MessageType::AdcBlock) == WEFT_MSG_ADC_BLOCK)
 static_assert(static_cast<uint8_t>(MessageType::Log) == WEFT_MSG_LOG);
 static_assert(static_cast<uint8_t>(MessageType::EventOverflow) == WEFT_MSG_EVENT_OVERFLOW);
 
-static_assert(static_cast<uint8_t>(DeviceError::BadPin) == WEFT_ERROR_BAD_PIN);
-static_assert(static_cast<uint8_t>(DeviceError::PinNotAdc) == WEFT_ERROR_PIN_NOT_ADC);
-static_assert(static_cast<uint8_t>(DeviceError::Busy) == WEFT_ERROR_BUSY);
-static_assert(static_cast<uint8_t>(DeviceError::BadValue) == WEFT_ERROR_BAD_VALUE);
+template<typename E>
+constexpr unsigned wire(E value)
+{
+    return static_cast<unsigned>(value);
+}
 
-static_assert(static_cast<uint8_t>(PinMode::DigitalIn) == WEFT_PIN_DIN);
-static_assert(static_cast<uint8_t>(PinMode::DigitalInPullUp) == WEFT_PIN_DIN_PULLUP);
-static_assert(static_cast<uint8_t>(PinMode::DigitalInPullDown) == WEFT_PIN_DIN_PULLDOWN);
-static_assert(static_cast<uint8_t>(PinMode::DigitalOut) == WEFT_PIN_DOUT);
-static_assert(static_cast<uint8_t>(PinMode::AnalogIn) == WEFT_PIN_AIN);
-static_assert(static_cast<uint8_t>(PinMode::Pwm) == WEFT_PIN_PWM);
+static_assert(wire(DeviceError::Ok) == WEFT_ERROR_NONE);
+static_assert(wire(DeviceError::BadPin) == WEFT_ERROR_BAD_PIN);
+static_assert(wire(DeviceError::BadMode) == WEFT_ERROR_BAD_MODE);
+static_assert(wire(DeviceError::PinNotOutput) == WEFT_ERROR_PIN_NOT_OUTPUT);
+static_assert(wire(DeviceError::PinNotPwm) == WEFT_ERROR_PIN_NOT_PWM);
+static_assert(wire(DeviceError::PinNotAdc) == WEFT_ERROR_PIN_NOT_ADC);
+static_assert(wire(DeviceError::BadRate) == WEFT_ERROR_BAD_RATE);
+static_assert(wire(DeviceError::PwmSliceConflict) == WEFT_ERROR_PWM_SLICE_CONFLICT);
+static_assert(wire(DeviceError::NoAlarmSlot) == WEFT_ERROR_NO_ALARM_SLOT);
+static_assert(wire(DeviceError::BadLength) == WEFT_ERROR_BAD_LENGTH);
+static_assert(wire(DeviceError::UnknownType) == WEFT_ERROR_UNKNOWN_TYPE);
+static_assert(wire(DeviceError::NotSupported) == WEFT_ERROR_NOT_SUPPORTED);
+static_assert(wire(DeviceError::Busy) == WEFT_ERROR_BUSY);
+static_assert(wire(DeviceError::BadValue) == WEFT_ERROR_BAD_VALUE);
+static_assert(wire(DeviceError::BadValue) == WEFT_ERROR_LAST);
 
-static_assert(static_cast<uint8_t>(Edges::Rising) == WEFT_PINF_REPORT_RISING);
-static_assert(static_cast<uint8_t>(Edges::Falling) == WEFT_PINF_REPORT_FALLING);
-static_assert(static_cast<uint8_t>(Streams::Digital) == WEFT_STREAM_DIGITAL);
-static_assert(static_cast<uint8_t>(Streams::Adc) == WEFT_STREAM_ADC);
+static_assert(wire(PinMode::Unused) == WEFT_PIN_UNUSED);
+static_assert(wire(PinMode::DigitalIn) == WEFT_PIN_DIN);
+static_assert(wire(PinMode::DigitalInPullUp) == WEFT_PIN_DIN_PULLUP);
+static_assert(wire(PinMode::DigitalInPullDown) == WEFT_PIN_DIN_PULLDOWN);
+static_assert(wire(PinMode::DigitalOut) == WEFT_PIN_DOUT);
+static_assert(wire(PinMode::AnalogIn) == WEFT_PIN_AIN);
+static_assert(wire(PinMode::Pwm) == WEFT_PIN_PWM);
+static_assert(wire(PinMode::Pwm) == WEFT_PIN_MODE_LAST);
 
-static_assert(static_cast<uint8_t>(Chip::RP2040) == WEFT_CHIP_RP2040);
-static_assert(static_cast<uint8_t>(Chip::RP2350A) == WEFT_CHIP_RP2350A);
-static_assert(static_cast<uint8_t>(Chip::RP2350B) == WEFT_CHIP_RP2350B);
+static_assert(wire(Edges::None) == 0);
+static_assert(wire(Edges::Rising) == WEFT_PINF_REPORT_RISING);
+static_assert(wire(Edges::Falling) == WEFT_PINF_REPORT_FALLING);
+static_assert(wire(Edges::Both) == (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING));
 
-static_assert(static_cast<uint8_t>(LogLevel::Warning) == WEFT_LOG_WARNING);
-static_assert(static_cast<uint8_t>(LogLevel::Error) == WEFT_LOG_ERROR);
+static_assert(wire(Streams::Digital) == WEFT_STREAM_DIGITAL);
+static_assert(wire(Streams::Adc) == WEFT_STREAM_ADC);
+static_assert(wire(Streams::All) == WEFT_STREAM_ALL);
+
+static_assert(wire(Chip::Unknown) == WEFT_CHIP_UNKNOWN);
+static_assert(wire(Chip::RP2040) == WEFT_CHIP_RP2040);
+static_assert(wire(Chip::RP2350A) == WEFT_CHIP_RP2350A);
+static_assert(wire(Chip::RP2350B) == WEFT_CHIP_RP2350B);
+static_assert(wire(Chip::RP2350B) == WEFT_CHIP_LAST);
+
+static_assert(wire(LogLevel::Debug) == WEFT_LOG_DEBUG);
+static_assert(wire(LogLevel::Info) == WEFT_LOG_INFO);
+static_assert(wire(LogLevel::Warning) == WEFT_LOG_WARNING);
+static_assert(wire(LogLevel::Error) == WEFT_LOG_ERROR);
+static_assert(wire(LogLevel::Error) == WEFT_LOG_LAST);
 
 std::string BoardInfo::serialNumber() const
 {

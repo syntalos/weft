@@ -169,7 +169,7 @@ BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
     info.fwMajor = r.fw_major;
     info.fwMinor = r.fw_minor;
     info.fwPatch = r.fw_patch;
-    info.chip = r.chip <= WEFT_CHIP_RP2350B ? static_cast<Chip>(r.chip) : Chip::Unknown;
+    info.chip = r.chip <= WEFT_CHIP_LAST ? static_cast<Chip>(r.chip) : Chip::Unknown;
     const char *nameEnd = std::find(r.board, r.board + sizeof(r.board), '\0');
     info.boardName.assign(r.board, nameEnd);
     std::memcpy(info.uniqueId.data(), r.unique_id, info.uniqueId.size());
@@ -408,7 +408,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         WeftMsgLogHdr h;
         if (!readPayload(payload, len, h))
             break;
-        const auto level = static_cast<LogLevel>(std::min<uint8_t>(h.level, WEFT_LOG_ERROR));
+        const auto level = static_cast<LogLevel>(std::min<uint8_t>(h.level, WEFT_LOG_LAST));
         const std::string_view text(reinterpret_cast<const char *>(payload + sizeof(h)), len - sizeof(h));
         handler.onDeviceLog(level, text);
         return;
