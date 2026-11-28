@@ -11,7 +11,6 @@
 #include <QObject>
 #include <QSerialPort>
 #include <QString>
-#include <deque>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -117,8 +116,7 @@ private:
     void onAdcBlock(const weft::AdcBlock &block) override;
     void onEventOverflow(uint32_t lostCount) override;
     void onReply(const weft::Reply &reply) override;
-    void onClockSample(const weft::ClockSample &sample) override;
-    void onPingExchange(int64_t rttUs, bool accepted) override;
+    void onPingExchange(const weft::ClockSample &sample, bool accepted) override;
     void onDeviceLog(weft::LogLevel level, std::string_view text) override;
 
     QSerialPort *m_port;
@@ -136,7 +134,6 @@ private:
     QList<int> m_rttRejected = QList<int>(LinkStats::RTT_BINS, 0);
     QElapsedTimer m_rateClock;
     size_t m_rowsSinceStats{0};
-    std::deque<weft::ClockSample> m_clockSamples; /// accepted pings of the drift window
 
     std::optional<LoopbackRun> m_loopback;
 };

@@ -8,9 +8,7 @@
 
 #include <QTimer>
 #include <algorithm>
-#include <cmath>
 #include <thread>
-#include <vector>
 
 #include "plotutils.h"
 
@@ -29,61 +27,6 @@ constexpr uint64_t START_STREAMS_TAG = 1;
 constexpr uint64_t LOOPBACK_TAG = 1;
 // loopback pulses are scheduled this far ahead, so each CmdPulseDigital reaches the board before its execAtUs
 constexpr int64_t LOOPBACK_LEAD_US = 5000;
-// clock drift is fitted over the accepted pings of this long a time
-constexpr int64_t DRIFT_WINDOW_US = 10 * 60 * 1000000ll;
-// below this, a drift estimate is mostly noise
-constexpr int64_t DRIFT_MIN_SPAN_US = 10 * 1000000ll;
-constexpr size_t FIT_MIN_SAMPLES = 8;
-
-struct OffsetFit {
-    double driftPpm{0};
-    double jitterUs{0};
-    int64_t spanUs{0};
-};
-
-/**
- * Fit a line through the clock offsets of the accepted pings: its slope is the drift of the
- * board's clock, the scatter around it how precisely a single ping finds the offset.
- */
-std::optional<OffsetFit> fitOffsets(const std::deque<weft::ClockSample> &samples)
-{
-    if (samples.size() < FIT_MIN_SAMPLES)
-        return std::nullopt;
-
-    // relative to the first sample, in seconds and µs, so the sums stay precise
-    const auto &first = samples.front();
-    const auto n = static_cast<double>(samples.size());
-    double sx = 0, sy = 0, sxx = 0, sxy = 0;
-    for (const auto &s : samples) {
-        const double x = static_cast<double>(s.hostMidUs - first.hostMidUs) / 1e6;
-        const double y = static_cast<double>(s.offsetUs - first.offsetUs);
-        sx += x;
-        sy += y;
-        sxx += x * x;
-        sxy += x * y;
-    }
-    const double denominator = n * sxx - sx * sx;
-    // µs of offset change per second of host time are ppm
-    const double slope = denominator > 0 ? (n * sxy - sx * sy) / denominator : 0;
-    const double intercept = (sy - slope * sx) / n;
-
-    // median absolute deviation, scaled to match a standard deviation; not thrown off by outliers
-    std::vector<double> residuals;
-    residuals.reserve(samples.size());
-    for (const auto &s : samples) {
-        const double x = static_cast<double>(s.hostMidUs - first.hostMidUs) / 1e6;
-        const double y = static_cast<double>(s.offsetUs - first.offsetUs);
-        residuals.push_back(std::abs(y - (intercept + slope * x)));
-    }
-    const auto mid = residuals.begin() + static_cast<std::ptrdiff_t>(residuals.size() / 2);
-    std::nth_element(residuals.begin(), mid, residuals.end());
-
-    return OffsetFit{
-        .driftPpm = slope,
-        .jitterUs = *mid * 1.4826,
-        .spanUs = samples.back().hostMidUs - first.hostMidUs,
-    };
-}
 
 QString describe(QList<int64_t> values)
 {
@@ -368,22 +311,14 @@ void BoardWorker::publishStats()
 {
     if (!m_board)
         return;
-    auto &session = m_board->session();
-
-    const auto &filter = session.clockFilter();
-    LinkStats stats;
-    stats.boardUptimeUs = session.hostToDeviceUs(session.hostNowUs());
-    if (const auto fit = fitOffsets(m_clockSamples)) {
-        stats.offsetJitterUs = fit->jitterUs;
-        if (fit->spanUs >= DRIFT_MIN_SPAN_US)
-            stats.driftPpm = fit->driftPpm;
-    }
-    stats.bestRttUs = filter.minRttUs();
-    stats.pingsAccepted = filter.acceptedCount();
-    stats.pingsRejected = filter.rejectedCount();
-    stats.session = session.stats();
-    stats.rttAccepted = m_rttAccepted;
-    stats.rttRejected = m_rttRejected;
+    const auto &session = m_board->session();
+    LinkStats stats{
+        .boardUptimeUs = session.hostToDeviceUs(session.hostNowUs()),
+        .clock = session.clockStatus(),
+        .session = session.stats(),
+        .rttAccepted = m_rttAccepted,
+        .rttRejected = m_rttRejected,
+    };
     const qint64 elapsedMs = m_rateClock.restart();
     stats.adcRowRate = elapsedMs > 0 ? static_cast<double>(m_rowsSinceStats) * 1000.0 / elapsedMs : 0;
     m_rowsSinceStats = 0;
@@ -407,7 +342,6 @@ void BoardWorker::resetCounters()
     m_rttAccepted.fill(0);
     m_rttRejected.fill(0);
     m_rowsSinceStats = 0;
-    m_clockSamples.clear();
 }
 
 void BoardWorker::onDigitalEvent(const weft::DigitalEvent &event)
@@ -458,16 +392,9 @@ void BoardWorker::onReply(const weft::Reply &reply)
     handleReply(reply.command, reply.tag, reply.result);
 }
 
-void BoardWorker::onClockSample(const weft::ClockSample &sample)
+void BoardWorker::onPingExchange(const weft::ClockSample &sample, bool accepted)
 {
-    m_clockSamples.push_back(sample);
-    while (sample.hostMidUs - m_clockSamples.front().hostMidUs > DRIFT_WINDOW_US)
-        m_clockSamples.pop_front();
-}
-
-void BoardWorker::onPingExchange(int64_t rttUs, bool accepted)
-{
-    const auto bin = std::clamp<int64_t>(rttUs / LinkStats::RTT_BIN_US, 0, LinkStats::RTT_BINS - 1);
+    const auto bin = std::clamp<int64_t>(sample.rttUs / LinkStats::RTT_BIN_US, 0, LinkStats::RTT_BINS - 1);
     (accepted ? m_rttAccepted : m_rttRejected)[bin]++;
 }
 

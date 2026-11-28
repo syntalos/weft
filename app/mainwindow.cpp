@@ -39,6 +39,7 @@ namespace
 
 constexpr int MAX_LOG_LINES = 5000;
 constexpr int PIN_VALUE_INTERVAL_MS = 250;
+const QString NO_VALUE = QStringLiteral("–");
 
 /// on Windows, the description is not the USB product string, so only the USB IDs can match
 weft::PortMatch matchPort(const QSerialPortInfo &port)
@@ -60,7 +61,7 @@ QString formatDuration(uint64_t us)
 
 QLabel *valueLabel()
 {
-    auto *label = new QLabel(QStringLiteral("–"));
+    auto *label = new QLabel(NO_VALUE);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     return label;
 }
@@ -591,23 +592,21 @@ void MainWindow::showAnalogData(const AnalogChunk &chunk)
 void MainWindow::showLinkStats(const LinkStats &stats)
 {
     const auto &s = stats.session;
-    m_uptimeLabel->setText(stats.boardUptimeUs ? formatDuration(*stats.boardUptimeUs) : QStringLiteral("–"));
-    if (stats.driftPpm.has_value()) {
-        const double ppm = *stats.driftPpm;
+    const auto &clock = stats.clock;
+    m_uptimeLabel->setText(stats.boardUptimeUs ? formatDuration(*stats.boardUptimeUs) : NO_VALUE);
+    // the drift stays 0 until the clock estimate spans a few seconds
+    if (clock.hasEstimate && clock.driftPpm != 0) {
         m_driftLabel->setText(tr("%1 ppm: the board's clock runs %2 by %3 ms per hour")
-                                  .arg(Plot::formatNumber(ppm, 2))
-                                  .arg(ppm >= 0 ? tr("fast") : tr("slow"))
-                                  .arg(Plot::formatNumber(std::abs(ppm) * 3.6, 2)));
+                                  .arg(Plot::formatNumber(clock.driftPpm, 2))
+                                  .arg(clock.driftPpm >= 0 ? tr("fast") : tr("slow"))
+                                  .arg(Plot::formatNumber(std::abs(clock.driftPpm) * 3.6, 2)));
     } else {
         m_driftLabel->setText(tr("measuring…"));
     }
     m_jitterLabel->setText(
-        stats.offsetJitterUs.has_value()
-            ? tr("± %1 µs between single pings").arg(Plot::formatNumber(*stats.offsetJitterUs, 1))
-            : QStringLiteral("–"));
-    m_rttLabel->setText(stats.bestRttUs >= 0 ? tr("%1 µs").arg(stats.bestRttUs) : QStringLiteral("–"));
-    m_pingsLabel->setText(
-        tr("%1 accepted by the clock filter, %2 rejected").arg(stats.pingsAccepted).arg(stats.pingsRejected));
+        clock.hasEstimate ? tr("± %1 µs between single pings").arg(Plot::formatNumber(clock.jitterUs, 1)) : NO_VALUE);
+    m_rttLabel->setText(clock.bestRttUs >= 0 ? tr("%1 µs").arg(clock.bestRttUs) : NO_VALUE);
+    m_pingsLabel->setText(tr("%1 accepted by the clock filter, %2 rejected").arg(clock.accepted).arg(clock.rejected));
     m_framesLabel->setText(tr("%1 received; %2 CRC errors, %3 framing errors, %4 malformed, %5 unmatched replies")
                                .arg(s.framesReceived)
                                .arg(s.crcErrors)
