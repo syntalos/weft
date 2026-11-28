@@ -16,6 +16,7 @@
 #include "pico/time.h"
 
 #include "pins.h"
+#include "weft-pwm.h"
 
 /**
  * Digital and PWM outputs: immediate writes, hardware-timed pulses and actions
@@ -35,7 +36,7 @@
 /* PWM counter setup for one frequency */
 typedef struct {
     uint32_t freq_hz;
-    uint16_t wrap;  /* counter period - 1 */
+    uint16_t wrap;  /* counter period - 1, at most 65534 */
     uint16_t div16; /* clock divider in 1/16 steps */
 } WeftSliceTiming;
 
@@ -71,31 +72,22 @@ weft_outputs_init(void)
  * PWM helpers
  */
 
+static inline uint32_t
+wf_pwm_freq_or_default(uint32_t freq_hz)
+{
+    return freq_hz != 0 ? freq_hz : WEFT_PWM_DEFAULT_FREQ_HZ;
+}
+
 static WeftError
 wf_pwm_timing_for(uint32_t freq_hz, WeftSliceTiming *t)
 {
-    if (freq_hz == 0)
+    const WeftPwmTiming pt = weft_pwm_timing_for(clock_get_hz(clk_sys), freq_hz);
+    if (!pt.valid)
         return WEFT_ERROR_BAD_VALUE;
-    const uint64_t clk = clock_get_hz(clk_sys);
 
-    /* system clock cycles per PWM period, i.e. divider × (wrap + 1) */
-    const uint64_t cycles = (clk + freq_hz / 2) / freq_hz;
-    if (cycles < 2)
-        return WEFT_ERROR_BAD_VALUE; /* frequency too high */
-
-    if (cycles <= 65536) {
-        /* fast PWM: reduce the resolution instead of dividing the clock */
-        t->wrap = (uint16_t)(cycles - 1);
-        t->div16 = 16;
-    } else {
-        /* full 16-bit resolution, divider rounded to the nearest 1/16 */
-        const uint64_t div16 = (clk * 16 + (uint64_t)freq_hz * 32768u) / ((uint64_t)freq_hz * 65536u);
-        if (div16 > 0xFFF)
-            return WEFT_ERROR_BAD_VALUE; /* frequency too low, the divider ends at 255 + 15/16 */
-        t->wrap = 65535;
-        t->div16 = (uint16_t)div16;
-    }
     t->freq_hz = freq_hz;
+    t->wrap = pt.wrap;
+    t->div16 = pt.div16;
     return WEFT_ERROR_NONE;
 }
 
@@ -121,11 +113,8 @@ wf_slice_has_other_pwm(uint pin)
 static inline uint16_t
 wf_duty_to_level(uint16_t duty, uint16_t wrap)
 {
-    /* level == wrap + 1 would be 100 %; keep to the representable range */
-    uint32_t level = ((uint32_t)duty * ((uint32_t)wrap + 1u)) / 65535u;
-    if (level > 65535u)
-        level = 65535u;
-    return (uint16_t)level;
+    /* duty 65535 is wrap + 1 (always high), which fits since wrap <= 65534 */
+    return (uint16_t)(((uint32_t)duty * ((uint32_t)wrap + 1u)) / 65535u);
 }
 
 static void
@@ -154,28 +143,47 @@ wf_pwm_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
     return WEFT_ERROR_NONE;
 }
 
+uint32_t
+weft_outputs_pwm_min_freq_hz(void)
+{
+    return weft_pwm_min_freq_hz(clock_get_hz(clk_sys));
+}
+
+uint32_t
+weft_outputs_pwm_max_freq_hz(void)
+{
+    return weft_pwm_max_freq_hz(clock_get_hz(clk_sys));
+}
+
+void
+weft_outputs_pwm_config(uint32_t freq_hz, WeftMsgPwmConfig *config)
+{
+    const uint32_t sys_clock_hz = clock_get_hz(clk_sys);
+    const WeftPwmTiming t = weft_pwm_timing_for(sys_clock_hz, wf_pwm_freq_or_default(freq_hz));
+    /* ticks of 1/16 system clock cycle (the divider resolution), so period_ticks is exact */
+    config->ticks_per_s = (uint64_t)sys_clock_hz * 16u;
+    config->period_ticks = t.valid ? (uint32_t)t.div16 * ((uint32_t)t.wrap + 1u) : 0;
+    config->duty_steps = t.valid ? (uint32_t)t.wrap + 1u : 0;
+}
+
 WeftError
 weft_outputs_check_pwm(uint pin, uint32_t freq_hz)
 {
     WeftSliceTiming t;
-    return wf_pwm_prepare(pin, freq_hz != 0 ? freq_hz : WEFT_PWM_DEFAULT_FREQ_HZ, &t);
+    return wf_pwm_prepare(pin, wf_pwm_freq_or_default(freq_hz), &t);
 }
 
 void
 weft_outputs_configure_pwm(uint pin, uint32_t freq_hz)
 {
-    if (freq_hz == 0)
-        freq_hz = WEFT_PWM_DEFAULT_FREQ_HZ;
-
+    g_out[pin].value = 0;
     const uint slice = wf_slice_of(pin);
     if (!wf_slice_has_other_pwm(pin)) {
         WeftSliceTiming t;
-        if (wf_pwm_timing_for(freq_hz, &t) != WEFT_ERROR_NONE)
-            return;
+        wf_pwm_timing_for(wf_pwm_freq_or_default(freq_hz), &t); /* checked by weft_outputs_check_pwm() */
         wf_slice_apply_timing(slice, &t);
     }
 
-    g_out[pin].value = 0;
     pwm_set_gpio_level(pin, 0);
     gpio_set_function(pin, GPIO_FUNC_PWM);
     pwm_set_enabled(slice, true);

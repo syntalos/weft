@@ -119,6 +119,8 @@ wf_send_ident(const WeftDecoder *d)
         .sys_clock_hz = clock_get_hz(clk_sys),
         .reserved_pin_mask = weft_pins_reserved_mask(),
         .adc_max_rate = weft_adc_stream_max_rate(),
+        .pwm_min_freq_hz = weft_outputs_pwm_min_freq_hz(),
+        .pwm_max_freq_hz = weft_outputs_pwm_max_freq_hz(),
     };
 #if PICO_RP2040
     r.chip = WEFT_CHIP_RP2040;
@@ -136,6 +138,15 @@ wf_send_ident(const WeftDecoder *d)
     strncpy(r.board, PICO_BOARD, sizeof(r.board) - 1);
 
     weft_usb_link_send(WEFT_MSG_IDENT_REPLY, d->seq, &r, sizeof(r));
+}
+
+/* reply with PWM_CONFIG for a slice running at @freq_hz (0 = default) */
+static void
+wf_send_pwm_config(const WeftDecoder *d, uint32_t freq_hz)
+{
+    WeftMsgPwmConfig r;
+    weft_outputs_pwm_config(freq_hz, &r);
+    weft_usb_link_send(WEFT_MSG_PWM_CONFIG, d->seq, &r, sizeof(r));
 }
 
 static WeftError
@@ -194,8 +205,13 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
 
     case WEFT_MSG_SET_PIN_MODE: {
         WeftMsgSetPinMode m;
-        if (wf_take_payload(d, &m, sizeof(m)))
-            wf_send_result(d, weft_pins_set_mode(m.pin, m.mode, m.flags, m.param));
+        if (!wf_take_payload(d, &m, sizeof(m)))
+            return;
+        const WeftError err = weft_pins_set_mode(m.pin, m.mode, m.flags, m.param);
+        if (err == WEFT_ERROR_NONE && m.mode == WEFT_PIN_PWM)
+            wf_send_pwm_config(d, m.param);
+        else
+            wf_send_result(d, err);
         return;
     }
 
@@ -222,8 +238,13 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
 
     case WEFT_MSG_WRITE_PWM: {
         WeftMsgWritePwm m;
-        if (wf_take_payload(d, &m, sizeof(m)))
-            wf_send_result(d, weft_outputs_write_pwm(m.pin, m.duty, m.freq_hz, m.exec_at_us));
+        if (!wf_take_payload(d, &m, sizeof(m)))
+            return;
+        const WeftError err = weft_outputs_write_pwm(m.pin, m.duty, m.freq_hz, m.exec_at_us);
+        if (err == WEFT_ERROR_NONE && m.freq_hz != 0)
+            wf_send_pwm_config(d, m.freq_hz);
+        else
+            wf_send_result(d, err);
         return;
     }
 

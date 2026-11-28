@@ -1,12 +1,15 @@
-# Unit tests: the protocol codec (plain C) and the host library (Catch2), against a simulated board.
+#
+# Unit tests for the protocol codec and the firmware's ADC and PWM timing,
+# and for the host library against a simulated board (Catch2)
+#
 
 add_executable(test-protocol test-protocol.c)
 target_link_libraries(test-protocol PRIVATE weft-protocol)
 set_target_properties(test-protocol PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 add_test(NAME protocol COMMAND test-protocol)
 
-# weft-adc.h is firmware code, but free of SDK dependencies
-foreach(kind adc)
+# weft-adc.h and weft-pwm.h are firmware code, but free of SDK dependencies
+foreach(kind adc pwm)
     add_executable(test-${kind}-timing test-${kind}-timing.c)
     target_include_directories(test-${kind}-timing PRIVATE ../firmware/src)
     set_target_properties(test-${kind}-timing PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)

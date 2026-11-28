@@ -1,4 +1,4 @@
-# Weft: firmware for Raspberry Pi Pico boards, the host library libweft and Weft Workbench.
+# Weft TRX
 #
 # CMake allows only one toolchain per build tree, so each firmware image is built by running
 # this file again as an external project with FIRMWARE_BOARD set. That mode works on its own
@@ -29,7 +29,7 @@ endif()
 
 project(Weft
     VERSION ${WEFT_VERSION}
-    DESCRIPTION "Firmware, host library and tools for Weft I/O boards"
+    DESCRIPTION "Firmware, host library and tools for Weft TRX boards"
     LANGUAGES C CXX
 )
 

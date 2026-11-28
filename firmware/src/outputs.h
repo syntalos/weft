@@ -14,9 +14,14 @@
 
 #include "weft-protocol.h"
 
-#define WEFT_PWM_DEFAULT_FREQ_HZ 1000
-
 void weft_outputs_init(void);
+
+/** PWM frequencies the board can generate, as reported in IDENT. */
+uint32_t weft_outputs_pwm_min_freq_hz(void);
+uint32_t weft_outputs_pwm_max_freq_hz(void);
+
+/** Fill @p config with the PWM_CONFIG reply for a slice running at @p freq_hz (0 = default). */
+void weft_outputs_pwm_config(uint32_t freq_hz, WeftMsgPwmConfig *config);
 
 /** Check whether @p pin can become a PWM output at @p freq_hz (0 = default). */
 WeftError weft_outputs_check_pwm(uint pin, uint32_t freq_hz);
