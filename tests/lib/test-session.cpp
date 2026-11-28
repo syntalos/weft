@@ -41,7 +41,7 @@ struct Fixture {
 
 TEST_CASE_METHOD(Fixture, "Requests are framed and their replies matched")
 {
-    const auto id = session.send(weft::WriteDigital{.pin = 12, .level = true, .execAtUs = 777}, 42);
+    const auto id = session.send(weft::CmdWriteDigital{.pin = 12, .level = true, .execAtUs = 777}, 42);
     REQUIRE(id.has_value());
     CHECK(session.hasPendingOutput());
     CHECK(session.requestsInFlight() == 1);
@@ -73,14 +73,15 @@ TEST_CASE_METHOD(Fixture, "Requests are framed and their replies matched")
 TEST_CASE_METHOD(Fixture, "Pin modes are encoded as the firmware expects")
 {
     REQUIRE(session.send(
-        weft::SetPinMode{
+        weft::CmdSetPinMode{
             .pin = 8,
             .mode = weft::PinMode::DigitalInPullUp,
             .edges = weft::Edges::Rising,
             .reportInitial = true,
             .debounceUs = 2000,
             .pwmFreqHz = 99}));
-    REQUIRE(session.send(weft::SetPinMode{.pin = 12, .mode = weft::PinMode::Pwm, .debounceUs = 5, .pwmFreqHz = 20000}));
+    REQUIRE(
+        session.send(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::Pwm, .debounceUs = 5, .pwmFreqHz = 20000}));
     roundTrip();
 
     const auto reqs = board.requestsOfType(WEFT_MSG_SET_PIN_MODE);
@@ -98,7 +99,7 @@ TEST_CASE_METHOD(Fixture, "Pin modes are encoded as the firmware expects")
 
 TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason")
 {
-    REQUIRE(session.send(weft::SetPinMode{.pin = 23, .mode = weft::PinMode::DigitalOut}, 23));
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 23, .mode = weft::PinMode::DigitalOut}, 23));
     roundTrip();
 
     REQUIRE(handler.replies.size() == 1);
@@ -113,8 +114,8 @@ TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason")
 TEST_CASE_METHOD(Fixture, "Read requests return values")
 {
     board.levels[8] = true;
-    REQUIRE(session.send(weft::ReadDigital{.pin = 8}, 1));
-    REQUIRE(session.send(weft::ReadAnalog{.channel = 4}, 2));
+    REQUIRE(session.send(weft::CmdReadDigital{.pin = 8}, 1));
+    REQUIRE(session.send(weft::CmdReadAnalog{.channel = 4}, 2));
     roundTrip();
 
     REQUIRE(handler.replies.size() == 2);
@@ -133,7 +134,7 @@ TEST_CASE_METHOD(Fixture, "Read requests return values")
 TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
 {
     CHECK_FALSE(session.boardInfo().has_value());
-    REQUIRE(session.send(weft::Identify{}));
+    REQUIRE(session.send(weft::CmdIdentify{}));
     roundTrip();
 
     REQUIRE(session.boardInfo().has_value());
@@ -196,7 +197,7 @@ TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
 
     SECTION("after SET_ADC, the exact period is used")
     {
-        REQUIRE(session.send(weft::SetAdc{.channelMask = 0x7, .periodNs = requestedNs}));
+        REQUIRE(session.send(weft::CmdSetAdc{.channelMask = 0x7, .periodNs = requestedNs}));
         roundTrip();
         REQUIRE(handler.replies.at(0).result.has_value());
 
@@ -210,7 +211,7 @@ TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
             CHECK(b.rowTimes[r] == tFirst + weft_adc_row_offset_us(&timing, r));
 
         // a RESET clears the ADC configuration
-        REQUIRE(session.send(weft::Reset{}));
+        REQUIRE(session.send(weft::CmdReset{}));
         roundTrip();
         board.emitAdcBlock(0x7, timing.period_ns, tFirst, samples);
         deliver();
@@ -285,7 +286,7 @@ TEST_CASE_METHOD(Fixture, "Replies nobody waits for are counted")
     CHECK(session.stats().unmatchedReplies == 1);
 
     // a cancelled request's reply is not delivered
-    const auto id = session.send(weft::WriteDigital{.pin = 1});
+    const auto id = session.send(weft::CmdWriteDigital{.pin = 1});
     REQUIRE(id.has_value());
     session.cancel(*id);
     CHECK(session.requestsInFlight() == 0);
@@ -294,7 +295,7 @@ TEST_CASE_METHOD(Fixture, "Replies nobody waits for are counted")
     CHECK(session.stats().unmatchedReplies == 2);
 
     // an ACK for a different request type does not complete the request
-    const auto id2 = session.send(weft::WriteDigital{.pin = 1});
+    const auto id2 = session.send(weft::CmdWriteDigital{.pin = 1});
     REQUIRE(id2.has_value());
     session.consumeOutput(session.pendingOutput().size());
     const WeftMsgAck wrong{WEFT_MSG_WRITE_PWM};
@@ -338,7 +339,7 @@ TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
 TEST_CASE_METHOD(Fixture, "Unanswered requests time out")
 {
     board.silent = true;
-    REQUIRE(session.send(weft::Identify{}, 9));
+    REQUIRE(session.send(weft::CmdIdentify{}, 9));
     REQUIRE(session.sendPing());
     roundTrip();
     CHECK(session.requestsInFlight() == 2);
@@ -361,17 +362,17 @@ TEST_CASE("The output queue and requests in flight are limited")
     FakeClock clock;
     weft::Session small(weft::SessionOptions{.hostClock = clock.hostClock(), .maxPendingOutput = 64});
     int sent = 0;
-    while (small.send(weft::WriteDigital{.pin = 1}))
+    while (small.send(weft::CmdWriteDigital{.pin = 1}))
         sent++;
     CHECK(sent > 0);
     CHECK(sent < 10);
-    const auto full = small.send(weft::WriteDigital{.pin = 1});
+    const auto full = small.send(weft::CmdWriteDigital{.pin = 1});
     CHECK(full.error().kind == weft::ErrorKind::QueueFull);
 
     weft::Session session(weft::SessionOptions{.hostClock = clock.hostClock()});
     for (int i = 0; i < 256; i++)
-        REQUIRE(session.send(weft::WriteDigital{.pin = 1}));
-    const auto tooMany = session.send(weft::WriteDigital{.pin = 1});
+        REQUIRE(session.send(weft::CmdWriteDigital{.pin = 1}));
+    const auto tooMany = session.send(weft::CmdWriteDigital{.pin = 1});
     CHECK(tooMany.error().kind == weft::ErrorKind::QueueFull);
     CHECK(session.requestsInFlight() == 256);
 
@@ -380,7 +381,7 @@ TEST_CASE("The output queue and requests in flight are limited")
     RecordingHandler handler;
     exchange(session, board, handler);
     CHECK(handler.replies.size() == 256);
-    CHECK(session.send(weft::WriteDigital{.pin = 1}).has_value());
+    CHECK(session.send(weft::CmdWriteDigital{.pin = 1}).has_value());
 }
 
 TEST_CASE_METHOD(Fixture, "Handlers may send requests from their callbacks")
@@ -392,12 +393,12 @@ TEST_CASE_METHOD(Fixture, "Handlers may send requests from their callbacks")
         {
             RecordingHandler::onReply(reply);
             if (reply.tag == 1)
-                CHECK(session->send(weft::WriteDigital{.pin = 2}, 2).has_value());
+                CHECK(session->send(weft::CmdWriteDigital{.pin = 2}, 2).has_value());
         }
     } chain;
     chain.session = &session;
 
-    REQUIRE(session.send(weft::WriteDigital{.pin = 1}, 1));
+    REQUIRE(session.send(weft::CmdWriteDigital{.pin = 1}, 1));
     exchange(session, board, chain);
     CHECK(session.hasPendingOutput());
     exchange(session, board, chain);
@@ -407,9 +408,9 @@ TEST_CASE_METHOD(Fixture, "Handlers may send requests from their callbacks")
 
 TEST_CASE_METHOD(Fixture, "reset() forgets everything")
 {
-    REQUIRE(session.send(weft::Identify{}));
+    REQUIRE(session.send(weft::CmdIdentify{}));
     roundTrip();
-    REQUIRE(session.send(weft::WriteDigital{.pin = 1}));
+    REQUIRE(session.send(weft::CmdWriteDigital{.pin = 1}));
     session.reset();
     CHECK_FALSE(session.hasPendingOutput());
     CHECK(session.requestsInFlight() == 0);

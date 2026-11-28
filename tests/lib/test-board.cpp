@@ -32,11 +32,11 @@ struct Fixture {
         return weft::BoardConfig{
             .pins =
                 {
-                    weft::SetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut},
-                    weft::SetPinMode{.pin = 8, .mode = weft::PinMode::DigitalInPullUp, .debounceUs = 2000},
-                    weft::SetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn},
+                    weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut},
+                    weft::CmdSetPinMode{.pin = 8, .mode = weft::PinMode::DigitalInPullUp, .debounceUs = 2000},
+                    weft::CmdSetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn},
                 },
-            .adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000000},
+            .adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000000},
         };
     }
 };
@@ -131,12 +131,12 @@ TEST_CASE_METHOD(Fixture, "validate() catches configurations the board can not d
     check({.pins = {{.pin = 23, .mode = weft::PinMode::DigitalOut}}}, "reserved");
     check({.pins = {{.pin = 12, .mode = weft::PinMode::AnalogIn}}}, "can not be an analog input");
     check({.pins = {{.pin = 12, .mode = static_cast<weft::PinMode>(42)}}}, "unknown pin mode");
-    check({.adc = weft::SetAdc{.channelMask = 0, .periodNs = 1000000}}, "No analog channels");
-    check({.adc = weft::SetAdc{.channelMask = 0x8, .periodNs = 1000000}}, "can not be streamed");
-    check({.adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000}}, "too short");
+    check({.adc = weft::CmdSetAdc{.channelMask = 0, .periodNs = 1000000}}, "No analog channels");
+    check({.adc = weft::CmdSetAdc{.channelMask = 0x8, .periodNs = 1000000}}, "can not be streamed");
+    check({.adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000}}, "too short");
     check(
         {.pins = {{.pin = 27, .mode = weft::PinMode::DigitalOut}},
-         .adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000000}},
+         .adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000000}},
         "GPIO 27 is streamed as analog input");
 }
 
@@ -157,14 +157,14 @@ TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is no
     REQUIRE(board.connect());
     fake.emitDigitalEvent(4, true, 1000);
     fake.emitLog(WEFT_LOG_INFO, "hello");
-    const auto r = board.request(weft::WriteDigital{.pin = 12, .level = true});
+    const auto r = board.request(weft::CmdWriteDigital{.pin = 12, .level = true});
     REQUIRE(r.has_value());
     CHECK(handler.events.size() == 1);
     CHECK(handler.logs.size() == 1);
     CHECK(handler.replies.empty()); // request() returns the awaited reply, the handler never sees it
 
     // replies to requests sent with session().send() go to the handler
-    REQUIRE(board.session().send(weft::ReadDigital{.pin = 4}, 4));
+    REQUIRE(board.session().send(weft::CmdReadDigital{.pin = 4}, 4));
     REQUIRE(board.processEvents(10ms));
     REQUIRE(handler.replies.size() == 1);
     CHECK(handler.replies[0].tag == 4);
@@ -178,13 +178,13 @@ TEST_CASE_METHOD(Fixture, "A timed out request is cancelled")
 {
     REQUIRE(board.connect());
     fake.silent = true;
-    const auto r = board.request(weft::WriteDigital{.pin = 12}, 50ms);
+    const auto r = board.request(weft::CmdWriteDigital{.pin = 12}, 50ms);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().kind == weft::ErrorKind::Timeout);
     CHECK(board.session().requestsInFlight() == 0);
 
     fake.silent = false;
-    REQUIRE(board.request(weft::WriteDigital{.pin = 12}));
+    REQUIRE(board.request(weft::CmdWriteDigital{.pin = 12}));
 }
 
 TEST_CASE_METHOD(Fixture, "shutdown() stops streams and resets the board")

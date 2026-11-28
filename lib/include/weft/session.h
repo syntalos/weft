@@ -100,7 +100,7 @@ public:
  *   session.receive(readBytes(), handler, rxTime);
  *
  *   // something to send
- *   session.send(weft::WriteDigital{.pin = 12, .level = true}, lineId);
+ *   session.send(weft::CmdWriteDigital{.pin = 12, .level = true}, lineId);
  *
  *   // the port is writable, or something was just queued
  *   const size_t n = writeBytes(session.pendingOutput());

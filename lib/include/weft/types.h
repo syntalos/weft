@@ -104,7 +104,7 @@ enum class Edges : uint8_t {
     Both = 3,
 };
 
-/// Data streams, for StartStreams / StopStreams
+/// Data streams, for CmdStartStreams and CmdStopStreams.
 enum class Streams : uint8_t {
     Digital = 1,
     Adc = 2,

@@ -31,19 +31,19 @@ static_assert(std::endian::native == std::endian::little, "the Weft wire format 
  */
 
 /// Ask the board who it is; answered with a BoardInfo.
-struct Identify {};
+struct CmdIdentify {};
 
 /// Return the board to its power-on state and end the session.
-struct Reset {};
+struct CmdReset {};
 
 /// Reboot into the USB bootloader, for flashing new firmware.
-struct RebootBootsel {};
+struct CmdRebootBootsel {};
 
 /**
  * Configure a pin. Pending pulses and scheduled actions on it are cancelled.
  * Pins sampled by the running ADC stream can not be reconfigured.
  */
-struct SetPinMode {
+struct CmdSetPinMode {
     uint8_t pin{0};
     PinMode mode{PinMode::Unused};
     Edges edges{Edges::Both};  /// inputs: edges to report
@@ -53,19 +53,19 @@ struct SetPinMode {
 };
 
 /// Configure the ADC stream. The pins of all selected channels become analog inputs.
-struct SetAdc {
+struct CmdSetAdc {
     uint16_t channelMask{0};
     uint32_t periodNs{0};     /// per-channel sampling period
     uint16_t blockSamples{0}; /// samples per block, 0 = about 10 ms worth
 };
 
-struct WriteDigital {
+struct CmdWriteDigital {
     uint8_t pin{0};
     bool level{false};
     uint64_t execAtUs{0}; /// device time to execute at, 0 = right away
 };
 
-struct WritePwm {
+struct CmdWritePwm {
     uint8_t pin{0};
     uint16_t duty{0};     /// 0..65535
     uint32_t freqHz{0};   /// new frequency for the pin's PWM slice, 0 = keep
@@ -73,14 +73,14 @@ struct WritePwm {
 };
 
 /// A pulse on a pin with a running pulse extends it.
-struct PulseDigital {
+struct CmdPulseDigital {
     uint8_t pin{0};
     bool level{true}; /// level during the pulse; the inverse is restored afterwards
     uint32_t durationUs{0};
     uint64_t execAtUs{0};
 };
 
-struct PulsePwm {
+struct CmdPulsePwm {
     uint8_t pin{0};
     uint16_t duty{0}; /// duty during the pulse; the previous one is restored afterwards
     uint32_t durationUs{0};
@@ -88,39 +88,39 @@ struct PulsePwm {
 };
 
 /// Read an ADC channel once. Answered with an AnalogValue.
-struct ReadAnalog {
+struct CmdReadAnalog {
     uint8_t channel{0};
 };
 
 /// Read the level of a digital pin once. Answered with a DigitalValue.
-struct ReadDigital {
+struct CmdReadDigital {
     uint8_t pin{0};
 };
 
 /// Start data streams; this opens a session on the board.
-struct StartStreams {
+struct CmdStartStreams {
     Streams streams{Streams::All};
 };
 
 /// Stop data streams. The session ends once no stream runs anymore.
-struct StopStreams {
+struct CmdStopStreams {
     Streams streams{Streams::All};
 };
 
 using Command = std::variant<
-    Identify,
-    Reset,
-    RebootBootsel,
-    SetPinMode,
-    SetAdc,
-    WriteDigital,
-    WritePwm,
-    PulseDigital,
-    PulsePwm,
-    ReadAnalog,
-    ReadDigital,
-    StartStreams,
-    StopStreams>;
+    CmdIdentify,
+    CmdReset,
+    CmdRebootBootsel,
+    CmdSetPinMode,
+    CmdSetAdc,
+    CmdWriteDigital,
+    CmdWritePwm,
+    CmdPulseDigital,
+    CmdPulsePwm,
+    CmdReadAnalog,
+    CmdReadDigital,
+    CmdStartStreams,
+    CmdStopStreams>;
 
 MessageType messageTypeOf(const Command &command);
 

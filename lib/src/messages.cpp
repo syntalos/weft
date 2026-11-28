@@ -15,43 +15,43 @@ MessageType messageTypeOf(const Command &command)
 {
     return std::visit(
         detail::Overloaded{
-            [](const Identify &) {
+            [](const CmdIdentify &) {
                 return MessageType::IdentReq;
             },
-            [](const Reset &) {
+            [](const CmdReset &) {
                 return MessageType::Reset;
             },
-            [](const RebootBootsel &) {
+            [](const CmdRebootBootsel &) {
                 return MessageType::RebootBootsel;
             },
-            [](const SetPinMode &) {
+            [](const CmdSetPinMode &) {
                 return MessageType::SetPinMode;
             },
-            [](const SetAdc &) {
+            [](const CmdSetAdc &) {
                 return MessageType::SetAdc;
             },
-            [](const WriteDigital &) {
+            [](const CmdWriteDigital &) {
                 return MessageType::WriteDigital;
             },
-            [](const WritePwm &) {
+            [](const CmdWritePwm &) {
                 return MessageType::WritePwm;
             },
-            [](const PulseDigital &) {
+            [](const CmdPulseDigital &) {
                 return MessageType::PulseDigital;
             },
-            [](const PulsePwm &) {
+            [](const CmdPulsePwm &) {
                 return MessageType::PulsePwm;
             },
-            [](const ReadAnalog &) {
+            [](const CmdReadAnalog &) {
                 return MessageType::ReadAnalogOnce;
             },
-            [](const ReadDigital &) {
+            [](const CmdReadDigital &) {
                 return MessageType::ReadDigitalOnce;
             },
-            [](const StartStreams &) {
+            [](const CmdStartStreams &) {
                 return MessageType::StreamStart;
             },
-            [](const StopStreams &) {
+            [](const CmdStopStreams &) {
                 return MessageType::StreamStop;
             },
         },

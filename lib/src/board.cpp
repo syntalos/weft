@@ -261,7 +261,7 @@ Result<BoardInfo> Board::connect()
 
     Result<ReplyValue> reset = std::unexpected(makeError(ErrorKind::Timeout, "no attempt"));
     for (int attempt = 0; attempt < RESET_ATTEMPTS; attempt++) {
-        reset = d->request(Reset{}, RESET_TIMEOUT);
+        reset = d->request(CmdReset{}, RESET_TIMEOUT);
         if (reset.has_value() || reset.error().kind != ErrorKind::Timeout)
             break;
     }
@@ -272,7 +272,7 @@ Result<BoardInfo> Board::connect()
         return std::unexpected(withContext(reset.error(), "Unable to reset the board"));
     }
 
-    const auto ident = d->request(Identify{}, IDENT_TIMEOUT);
+    const auto ident = d->request(CmdIdentify{}, IDENT_TIMEOUT);
     if (!ident)
         return std::unexpected(withContext(ident.error(), "The board did not identify itself"));
     const auto &info = std::get<BoardInfo>(*ident);
@@ -354,8 +354,8 @@ Result<void> Board::processEvents(std::chrono::milliseconds timeout)
 
 void Board::shutdown()
 {
-    (void)d->request(StopStreams{}, SHUTDOWN_TIMEOUT);
-    (void)d->request(Reset{}, SHUTDOWN_TIMEOUT);
+    (void)d->request(CmdStopStreams{}, SHUTDOWN_TIMEOUT);
+    (void)d->request(CmdReset{}, SHUTDOWN_TIMEOUT);
 }
 
 } // namespace weft

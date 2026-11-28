@@ -75,14 +75,14 @@ EncodedRequest encode(const Command &command)
     e.type = messageTypeOf(command);
     std::visit(
         Overloaded{
-            [&](const Identify &) {},
-            [&](const Reset &) {
+            [&](const CmdIdentify &) {},
+            [&](const CmdReset &) {
                 e.set(WeftMsgReset{WEFT_RESET_MAGIC});
             },
-            [&](const RebootBootsel &) {
+            [&](const CmdRebootBootsel &) {
                 e.set(WeftMsgReset{WEFT_RESET_MAGIC});
             },
-            [&](const SetPinMode &c) {
+            [&](const CmdSetPinMode &c) {
                 WeftMsgSetPinMode m{};
                 m.pin = c.pin;
                 m.mode = static_cast<uint8_t>(c.mode);
@@ -96,21 +96,21 @@ EncodedRequest encode(const Command &command)
                 }
                 e.set(m);
             },
-            [&](const SetAdc &c) {
+            [&](const CmdSetAdc &c) {
                 WeftMsgSetAdc m{};
                 m.channel_mask = c.channelMask;
                 m.block_samples = c.blockSamples;
                 m.period_ns = c.periodNs;
                 e.set(m);
             },
-            [&](const WriteDigital &c) {
+            [&](const CmdWriteDigital &c) {
                 WeftMsgWriteDigital m{};
                 m.pin = c.pin;
                 m.level = c.level ? 1 : 0;
                 m.exec_at_us = c.execAtUs;
                 e.set(m);
             },
-            [&](const WritePwm &c) {
+            [&](const CmdWritePwm &c) {
                 WeftMsgWritePwm m{};
                 m.pin = c.pin;
                 m.duty = c.duty;
@@ -118,7 +118,7 @@ EncodedRequest encode(const Command &command)
                 m.exec_at_us = c.execAtUs;
                 e.set(m);
             },
-            [&](const PulseDigital &c) {
+            [&](const CmdPulseDigital &c) {
                 WeftMsgPulseDigital m{};
                 m.pin = c.pin;
                 m.level = c.level ? 1 : 0;
@@ -126,7 +126,7 @@ EncodedRequest encode(const Command &command)
                 m.exec_at_us = c.execAtUs;
                 e.set(m);
             },
-            [&](const PulsePwm &c) {
+            [&](const CmdPulsePwm &c) {
                 WeftMsgPulsePwm m{};
                 m.pin = c.pin;
                 m.duty = c.duty;
@@ -134,16 +134,16 @@ EncodedRequest encode(const Command &command)
                 m.exec_at_us = c.execAtUs;
                 e.set(m);
             },
-            [&](const ReadAnalog &c) {
+            [&](const CmdReadAnalog &c) {
                 e.set(WeftMsgReadAnalogOnce{c.channel});
             },
-            [&](const ReadDigital &c) {
+            [&](const CmdReadDigital &c) {
                 e.set(WeftMsgReadDigitalOnce{c.pin});
             },
-            [&](const StartStreams &c) {
+            [&](const CmdStartStreams &c) {
                 e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
             },
-            [&](const StopStreams &c) {
+            [&](const CmdStopStreams &c) {
                 e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
             },
         },
@@ -504,7 +504,7 @@ Result<RequestId> Session::send(const Command &command, uint64_t tag)
 {
     const auto req = encode(command);
     PendingRequest extra;
-    if (const auto *adc = std::get_if<SetAdc>(&command)) {
+    if (const auto *adc = std::get_if<CmdSetAdc>(&command)) {
         extra.adcTiming = adcTimingFor(adc->periodNs, static_cast<unsigned>(std::popcount(adc->channelMask)));
         extra.adcMask = adc->channelMask;
     }

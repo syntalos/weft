@@ -23,8 +23,8 @@ namespace weft
  * Everything to set up on a board before streaming.
  */
 struct BoardConfig {
-    std::vector<SetPinMode> pins{}; /// applied in this order
-    std::optional<SetAdc> adc{};    /// applied after the pins
+    std::vector<CmdSetPinMode> pins{}; /// applied in this order
+    std::optional<CmdSetAdc> adc{};    /// applied after the pins
 };
 
 /**
@@ -50,7 +50,7 @@ Result<void> validate(const BoardConfig &config, const BoardInfo &board);
  *   ...
  *   board.configure(config);
  *   board.calibrateClock();
- *   board.request(weft::StartStreams{});
+ *   board.request(weft::CmdStartStreams{});
  *   // from here on: poll(port.fd()) and board.session()
  * @endcode
  *
