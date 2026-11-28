@@ -23,7 +23,7 @@ namespace
 struct Fixture {
     FakeClock clock;
     FakeBoard board{clock};
-    weft::Session session{weft::SessionOptions{.hostClock = clock.hostClock()}};
+    weft::Session session;
     RecordingHandler handler;
 
     void roundTrip()
@@ -401,7 +401,7 @@ TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
 TEST_CASE("service() sends pings spread over the USB frame")
 {
     FakeClock clock;
-    weft::Session session({.hostClock = clock.hostClock(), .pingInterval = 100ms});
+    weft::Session session({.pingInterval = 100ms});
     RecordingHandler handler;
 
     std::vector<int64_t> sent;
@@ -437,7 +437,7 @@ TEST_CASE("service() sends pings spread over the USB frame")
 TEST_CASE("service() waits for the request timeout without pings, and pings after setPingInterval()")
 {
     FakeClock clock;
-    weft::Session session({.hostClock = clock.hostClock()});
+    weft::Session session;
     RecordingHandler handler;
     CHECK(session.service(handler) == 1s);
     CHECK_FALSE(session.hasPendingOutput());
@@ -527,7 +527,7 @@ TEST_CASE_METHOD(Fixture, "Output never ends on a full USB packet")
 TEST_CASE("The output queue and requests in flight are limited")
 {
     FakeClock clock;
-    weft::Session small(weft::SessionOptions{.hostClock = clock.hostClock(), .maxPendingOutput = 64});
+    weft::Session small(weft::SessionOptions{.maxPendingOutput = 64});
     int sent = 0;
     while (small.send(weft::CmdWriteDigital{.pin = 1}))
         sent++;
@@ -536,7 +536,7 @@ TEST_CASE("The output queue and requests in flight are limited")
     const auto full = small.send(weft::CmdWriteDigital{.pin = 1});
     CHECK(full.error().kind == weft::ErrorKind::QueueFull);
 
-    weft::Session session(weft::SessionOptions{.hostClock = clock.hostClock()});
+    weft::Session session;
     for (int i = 0; i < 256; i++)
         REQUIRE(session.send(weft::CmdWriteDigital{.pin = 1}));
     const auto tooMany = session.send(weft::CmdWriteDigital{.pin = 1});
@@ -583,4 +583,36 @@ TEST_CASE_METHOD(Fixture, "reset() forgets everything")
     CHECK(session.requestsInFlight() == 0);
     CHECK_FALSE(session.boardInfo().has_value());
     CHECK(session.stats().framesReceived == 0);
+}
+
+TEST_CASE("The host clock can be replaced per session")
+{
+    FakeClock clock;
+    FakeBoard board{clock};
+    RecordingHandler handler;
+    // e.g. a program clock that started 7 s after FakeClock
+    constexpr int64_t SHIFT_US = -7'000'000;
+    weft::Session session({.hostClock = [&] {
+        return clock.now + SHIFT_US;
+    }});
+    CHECK(session.hostNowUs() == clock.now + SHIFT_US);
+
+    for (int i = 0; i < 10; i++) {
+        REQUIRE(session.sendPing());
+        clock.advance(75);
+        transmit(session, board);
+        clock.advance(75);
+        session.receive(board.takeOutput(), handler);
+        clock.advance(10000);
+    }
+
+    // pings carry the time of SessionOptions::hostClock, and the conversions use it as host time
+    const auto pings = board.requestsOfType(WEFT_MSG_PING);
+    REQUIRE(pings.size() == 10);
+    WeftMsgPing first;
+    std::memcpy(&first, pings[0].payload.data(), sizeof(first));
+    CHECK(static_cast<int64_t>(first.t1_host_us) == 1'000'000 + SHIFT_US);
+    REQUIRE(handler.pingExchanges.size() == 10);
+    CHECK(handler.pingExchanges[0].sample.offsetUs == FakeBoard::DEVICE_OFFSET_US - SHIFT_US);
+    CHECK(session.deviceToHostUs(board.deviceNowUs()) == clock.now + SHIFT_US);
 }

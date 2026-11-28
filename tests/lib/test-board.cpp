@@ -22,7 +22,7 @@ struct Fixture {
     FakeBoard fake{clock};
     FakeTransport transport{fake, clock};
     RecordingHandler handler;
-    weft::Board board{transport, handler, weft::SessionOptions{.hostClock = clock.hostClock()}};
+    weft::Board board{transport, handler};
 
     weft::BoardConfig validConfig() const
     {
@@ -194,7 +194,7 @@ TEST_CASE("calibrateClock() keeps pings and pongs paired after a late pong")
     // the pong of ping 8 (counting from 0) comes after the ping timeout, together with the pong of ping 9
     LatePongTransport transport{fake, clock, 8, 150'000};
     RecordingHandler handler;
-    weft::Board board{transport, handler, weft::SessionOptions{.hostClock = clock.hostClock()}};
+    weft::Board board{transport, handler};
     REQUIRE(board.connect());
 
     const auto accepted = board.calibrateClock(PINGS);
@@ -260,7 +260,7 @@ TEST_CASE_METHOD(Fixture, "processEvents() reads input even without a timeout")
 
 TEST_CASE_METHOD(Fixture, "processEvents() sends pings and expires requests")
 {
-    weft::Board pinging(transport, handler, {.hostClock = clock.hostClock(), .pingInterval = 100ms, .requestTimeout = 200ms});
+    weft::Board pinging(transport, handler, {.pingInterval = 100ms, .requestTimeout = 200ms});
     REQUIRE(pinging.connect());
     REQUIRE(pinging.processEvents(0ms));
     CHECK(fake.requestsOfType(WEFT_MSG_PING).size() == 1);

@@ -11,7 +11,20 @@
 #include <cstring>
 #include <iterator>
 
+#include "weft-private.h"
 #include "weft-adc.h"
+
+FakeClock::FakeClock()
+{
+    weft::detail::setHostClock([this] {
+        return now;
+    });
+}
+
+FakeClock::~FakeClock()
+{
+    weft::detail::setHostClock({});
+}
 
 FakeBoard::FakeBoard(FakeClock &clock)
     : m_clock(clock)

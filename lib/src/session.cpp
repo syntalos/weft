@@ -30,14 +30,26 @@ using detail::makeError;
 using detail::Overloaded;
 using std::chrono::microseconds;
 
-int64_t steadyClockUs()
+namespace detail
 {
+
+namespace
+{
+std::function<int64_t()> g_hostClock;
+}
+
+int64_t hostNowUs()
+{
+    if (g_hostClock)
+        return g_hostClock();
     using namespace std::chrono;
     return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-namespace detail
+void setHostClock(std::function<int64_t()> clock)
 {
+    g_hostClock = std::move(clock);
+}
 
 std::chrono::microseconds pingPhase(uint64_t index)
 {
@@ -236,10 +248,13 @@ public:
         : opts(std::move(options)),
           clock(opts.clockWindow)
     {
-        if (!opts.hostClock)
-            opts.hostClock = steadyClockUs;
         weft_decoder_init(&dec);
         reusableFromUs.fill(NEVER_QUARANTINED);
+    }
+
+    int64_t now() const
+    {
+        return opts.hostClock ? opts.hostClock() : detail::hostNowUs();
     }
 
     SessionOptions opts;
@@ -295,7 +310,7 @@ public:
 
     std::optional<uint8_t> nextFreeSeq() const
     {
-        const int64_t nowUs = opts.hostClock();
+        const int64_t nowUs = now();
         for (size_t i = 1; i <= pending.size(); i++) {
             const auto seq = static_cast<uint8_t>(lastSeq + i);
             if (!pending[seq].active && reusableFromUs[seq] <= nowUs)
@@ -337,7 +352,7 @@ public:
         extra.active = true;
         extra.type = req.type;
         extra.tag = tag;
-        extra.sentUs = opts.hostClock();
+        extra.sentUs = now();
         pending[seq] = std::move(extra);
         inFlight++;
         return static_cast<RequestId>(seq);
@@ -347,7 +362,7 @@ public:
     {
         EncodedRequest req;
         req.type = WEFT_MSG_PING;
-        req.set(WeftMsgPing{static_cast<uint64_t>(opts.hostClock())});
+        req.set(WeftMsgPing{static_cast<uint64_t>(now())});
         return queue(req, 0);
     }
 
@@ -565,7 +580,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
 }
 
 Session::Session(SessionOptions options)
-    : d(std::make_unique<Private>(std::move(options)))
+    : d(std::make_unique<Private>(options))
 {
 }
 
@@ -608,7 +623,7 @@ Result<RequestId> Session::sendPing()
 
 microseconds Session::service(SessionHandler &handler)
 {
-    const int64_t now = d->opts.hostClock();
+    const int64_t now = d->now();
     const int64_t interval = d->opts.pingInterval.count();
     int64_t nextUs = now + d->opts.requestTimeout.count();
 
@@ -647,7 +662,7 @@ void Session::cancel(RequestId id)
     if (!d->pending[seq].active)
         return;
     d->release(seq);
-    d->quarantine(seq, d->opts.hostClock());
+    d->quarantine(seq, d->now());
 }
 
 std::span<const std::byte> Session::pendingOutput() const
@@ -671,7 +686,7 @@ bool Session::hasPendingOutput() const
 
 void Session::receive(std::span<const std::byte> data, SessionHandler &handler, std::optional<int64_t> rxHostUs)
 {
-    const int64_t rxTime = rxHostUs.has_value() ? *rxHostUs : d->opts.hostClock();
+    const int64_t rxTime = rxHostUs.has_value() ? *rxHostUs : d->now();
     for (const auto b : data) {
         if (weft_decoder_push(&d->dec, static_cast<uint8_t>(b)))
             d->dispatch(handler, rxTime);
@@ -687,7 +702,7 @@ size_t Session::requestsInFlight() const
 
 int64_t Session::hostNowUs() const
 {
-    return d->opts.hostClock();
+    return d->now();
 }
 
 ClockStatus Session::clockStatus() const
@@ -696,7 +711,7 @@ ClockStatus Session::clockStatus() const
     ClockStatus status;
     status.hasEstimate = c.hasEstimate();
     if (status.hasEstimate) {
-        status.offsetUs = c.offsetAt(d->opts.hostClock());
+        status.offsetUs = c.offsetAt(d->now());
         status.driftPpm = c.driftPpm();
         status.jitterUs = c.jitterUs();
     }

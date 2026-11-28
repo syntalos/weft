@@ -21,17 +21,7 @@
 namespace weft
 {
 
-/** Monotonic host time in microseconds, from std::chrono::steady_clock. */
-int64_t steadyClockUs();
-
-/**
- * Source of host timestamps for pings and request bookkeeping.
- * Programs with a clock of their own (like the Syntalos master clock) pass it here.
- */
-using HostClock = std::function<int64_t()>;
-
 struct SessionOptions {
-    HostClock hostClock{steadyClockUs};
     /// how often service() sends a ping to keep the clock estimate up to date, 0 = never
     std::chrono::microseconds pingInterval{0};
     /// service() fails requests that have waited this long for their reply
@@ -40,6 +30,13 @@ struct SessionOptions {
     size_t clockWindow{256};
     /// output queue limit in bytes, send() fails for a request that would exceed it
     size_t maxPendingOutput{256 * 1024};
+    /**
+     * The host clock in microseconds, which all host times of the session use: ping
+     * timestamps, request timeouts, ClockSample and the clock conversions. It must be
+     * monotonic. Unset means std::chrono::steady_clock. Programs with a clock of their own
+     * (e.g. the Syntalos master clock) set it, so converted times are on that clock.
+     */
+    std::function<int64_t()> hostClock{};
 };
 
 /**
@@ -121,6 +118,9 @@ public:
  * Once a board is set up (see Board), programs talk to it through the session alone: send()
  * requests, get the outcome in SessionHandler::onReply(), and call service() regularly for
  * pings and request timeouts. weft.h has an example of such an event loop.
+ *
+ * Host times are microseconds of SessionOptions::hostClock (std::chrono::steady_clock
+ * unless set), see hostNowUs().
  */
 class Session
 {
@@ -193,14 +193,14 @@ public:
     /**
      * Decode received bytes and pass the messages they complete to @p handler.
      *
-     * @param rxHostUs Host time the bytes arrived at, used to date ping replies.
+     * @param rxHostUs Host time (from hostNowUs()) the bytes arrived at, used to date ping replies.
      *                 Taken from the host clock if not set.
      */
     void receive(std::span<const std::byte> data, SessionHandler &handler, std::optional<int64_t> rxHostUs = {});
 
     size_t requestsInFlight() const;
 
-    /** Current host time, from the configured host clock. */
+    /** Current host time in microseconds, from SessionOptions::hostClock. */
     int64_t hostNowUs() const;
 
     ClockStatus clockStatus() const;

@@ -22,21 +22,22 @@
 #include "weft-protocol.h"
 
 /**
- * Host clock for tests; time only moves when a test (or FakeTransport) moves it.
+ * Host clock for tests, which only moves on advance().
+ * libweft reads it in place of its own host clock while the FakeClock exists.
  */
-struct FakeClock {
+class FakeClock
+{
+public:
+    FakeClock();
+    ~FakeClock();
+    FakeClock(const FakeClock &) = delete;
+    FakeClock &operator=(const FakeClock &) = delete;
+
     int64_t now{1'000'000};
 
     void advance(int64_t us)
     {
         now += us;
-    }
-
-    weft::HostClock hostClock()
-    {
-        return [this] {
-            return now;
-        };
     }
 };
 
