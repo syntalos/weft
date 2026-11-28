@@ -99,13 +99,26 @@ wf_take_reset_magic(const WeftDecoder *d)
 static void
 wf_send_ident(const WeftDecoder *d)
 {
-    WeftMsgIdentReply r;
-    memset(&r, 0, sizeof(r));
-    r.proto_major = WEFT_PROTO_VERSION_MAJOR;
-    r.proto_minor = WEFT_PROTO_VERSION_MINOR;
-    r.fw_major = WEFT_FW_VERSION_MAJOR;
-    r.fw_minor = WEFT_FW_VERSION_MINOR;
-    r.fw_patch = WEFT_FW_VERSION_PATCH;
+    WeftMsgIdentReply r = {
+        .proto_major = WEFT_PROTO_VERSION_MAJOR,
+        .proto_minor = WEFT_PROTO_VERSION_MINOR,
+        .fw_major = WEFT_FW_VERSION_MAJOR,
+        .fw_minor = WEFT_FW_VERSION_MINOR,
+        .fw_patch = WEFT_FW_VERSION_PATCH,
+        .gpio_count = NUM_BANK0_GPIOS,
+        .adc_channel_count = NUM_ADC_CHANNELS,
+        .adc_ext_channel_mask = weft_adc_ext_channel_mask(),
+        .pwm_slices = NUM_PWM_SLICES,
+        .max_payload = WEFT_MAX_PAYLOAD,
+        .adc_base_pin = ADC_BASE_PIN,
+#if defined(PICO_DEFAULT_LED_PIN)
+        .led_pin = PICO_DEFAULT_LED_PIN,
+#else
+        .led_pin = WEFT_PIN_NONE,
+#endif
+        .sys_clock_hz = clock_get_hz(clk_sys),
+        .reserved_pin_mask = weft_pins_reserved_mask(),
+    };
 #if PICO_RP2040
     r.chip = WEFT_CHIP_RP2040;
 #elif PICO_RP2350 && PICO_RP2350A
@@ -115,19 +128,11 @@ wf_send_ident(const WeftDecoder *d)
 #else
     r.chip = WEFT_CHIP_UNKNOWN;
 #endif
-    r.gpio_count = NUM_BANK0_GPIOS;
-    r.adc_channel_count = NUM_ADC_CHANNELS;
-    r.adc_ext_channel_mask = weft_adc_ext_channel_mask();
-    r.pwm_slices = NUM_PWM_SLICES;
-    r.max_payload = WEFT_MAX_PAYLOAD;
-    r.adc_base_pin = ADC_BASE_PIN;
 
     pico_unique_board_id_t uid;
     pico_get_unique_board_id(&uid);
     memcpy(r.unique_id, uid.id, sizeof(r.unique_id));
     strncpy(r.board, PICO_BOARD, sizeof(r.board) - 1);
-    r.sys_clock_hz = clock_get_hz(clk_sys);
-    r.reserved_pin_mask = weft_pins_reserved_mask();
 
     weft_usb_link_send(WEFT_MSG_IDENT_REPLY, d->seq, &r, sizeof(r));
 }

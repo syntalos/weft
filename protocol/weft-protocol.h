@@ -137,6 +137,9 @@ typedef enum {
     WEFT_PIN_MODE_LAST = WEFT_PIN_PWM
 } WeftPinMode;
 
+/* "no pin", e.g. for WeftMsgIdentReply.led_pin */
+#define WEFT_PIN_NONE 0xFF
+
 /* flags for WEFT_MSG_SET_PIN_MODE (inputs only) */
 typedef enum {
     WEFT_PINF_REPORT_RISING = 1u << 0,
@@ -300,7 +303,8 @@ typedef struct WEFT_PACKED {
     uint16_t pwm_slices;
     uint16_t max_payload;
     uint8_t adc_base_pin; /* GPIO of ADC channel 0 */
-    uint8_t _pad;
+    /* GPIO of the on-board LED or WEFT_PIN_NONE, the LED pin only accepts UNUSED, DOUT and PWM */
+    uint8_t led_pin;
     uint8_t unique_id[8];
     char board[16];             /* NUL-padded board name, e.g. "pico2" */
     uint32_t sys_clock_hz;      /* for information only, the board reports its timings itself */
