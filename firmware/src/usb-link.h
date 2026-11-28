@@ -14,27 +14,39 @@
 
 void weft_usb_link_init(void);
 
-/** Run the USB device task; call as often as possible. */
+/** Run the USB device task and move queued replies into the TX FIFO. Call it as often as possible. */
 void weft_usb_link_task(void);
 
 /** True while the host has the port open (DTR asserted). */
 bool weft_usb_link_connected(void);
 
+/** True if the reply queue can take another reply of any size. */
+bool weft_usb_link_reply_room(void);
+
 /**
- * Encode and transmit one frame. Waits (while servicing USB) until the TX FIFO has room
- * for the whole frame, so frames are never split by a full FIFO. Once the host has not read
- * anything for a while, this gives up and returns false right away, until the host reads again.
+ * Queue a reply and move it towards the TX FIFO as far as there is room. Never waits; queued
+ * replies go out before any unsolicited message. The payload must not be larger than
+ * WeftMsgIdentReply. Returns false if the host is gone or the queue is full; check
+ * weft_usb_link_reply_room() before taking a request.
  */
 bool weft_usb_link_send(WeftMsgType type, uint8_t seq, const void *payload, uint16_t len);
 
-/** Like weft_usb_link_send(), for unsolicited messages: SEQ is the rolling device counter. */
+/**
+ * Send an unsolicited message with the rolling device counter as SEQ, without waiting.
+ * Returns false if the host is disconnected, while replies are queued or if the TX FIFO has no
+ * room for the whole frame. The caller keeps the message and retries later.
+ */
 bool weft_usb_link_send_unsolicited(WeftMsgType type, const void *payload, uint16_t len);
 
-/** Service USB for @p ms milliseconds, so pending data reaches the host. */
-void weft_usb_link_drain(uint32_t ms);
+/**
+ * Service USB until the reply queue and the TX FIFO are empty, for at most @p timeout_ms.
+ * On success, we keep servicing USB for another 20ms, so the host can fetch the last transfer.
+ * Returns false on timeout or if the host disconnected.
+ */
+bool weft_usb_link_flush(uint32_t timeout_ms);
 
-/** Discard all unsent data. */
-void weft_usb_link_clear_tx(void);
+/** Discard all unsent and unread data, including queued replies. */
+void weft_usb_link_discard(void);
 
 /** Read up to @p cap received bytes into @p buf and return how many were read. */
 uint32_t weft_usb_link_read(uint8_t *buf, uint32_t cap);

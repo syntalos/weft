@@ -11,16 +11,55 @@
 
 #include "weft-frame.h"
 
-/* give up sending once the host has not read anything for this long */
-#define WEFT_TX_STALL_TIMEOUT_US (500 * 1000)
+/* replies are tiny, the queue holds more than 100 encoded PONGs */
+#define WEFT_REPLY_QUEUE_SIZE 4096
+#define WEFT_REPLY_MAX_FRAME WEFT_ENCODED_MAX(sizeof(WeftMsgIdentReply))
 
-_Static_assert(WEFT_MAX_FRAME <= CFG_TUD_CDC_TX_BUFSIZE, "the TX FIFO must hold a complete frame");
+static_assert(
+    (WEFT_REPLY_QUEUE_SIZE & (WEFT_REPLY_QUEUE_SIZE - 1)) == 0,
+    "the reply queue size must be a power of two");
+static_assert(
+    sizeof(WeftMsgAck) <= sizeof(WeftMsgIdentReply) && sizeof(WeftMsgNack) <= sizeof(WeftMsgIdentReply)
+        && sizeof(WeftMsgPong) <= sizeof(WeftMsgIdentReply) && sizeof(WeftMsgAdcOnce) <= sizeof(WeftMsgIdentReply)
+        && sizeof(WeftMsgDigitalOnce) <= sizeof(WeftMsgIdentReply)
+        && sizeof(WeftMsgAdcConfig) <= sizeof(WeftMsgIdentReply)
+        && sizeof(WeftMsgPwmConfig) <= sizeof(WeftMsgIdentReply),
+    "IDENT_REPLY must be the largest reply");
+static_assert(WEFT_MAX_FRAME <= CFG_TUD_CDC_TX_BUFSIZE, "the TX FIFO must hold a complete frame");
 
 static uint8_t g_tx_frame[WEFT_MAX_FRAME];
 static uint8_t g_dev_seq;
 
-/* when we started waiting for the host to make room in the TX FIFO, 0 if not waiting */
-static uint64_t g_tx_wait_since_us = 0;
+/* encoded replies not yet in the TX FIFO, g_replies_head and g_replies_tail are free-running byte counters */
+static uint8_t g_replies[WEFT_REPLY_QUEUE_SIZE];
+static uint32_t g_replies_head;
+static uint32_t g_replies_tail;
+
+static uint32_t
+wf_replies_queued(void)
+{
+    return g_replies_head - g_replies_tail;
+}
+
+/* move as many queued reply bytes into the TX FIFO as fit */
+static void
+wf_pump_replies(void)
+{
+    bool wrote = false;
+    while (wf_replies_queued() > 0) {
+        const uint32_t pos = g_replies_tail % WEFT_REPLY_QUEUE_SIZE;
+        uint32_t n = WEFT_REPLY_QUEUE_SIZE - pos;
+        if (n > wf_replies_queued())
+            n = wf_replies_queued();
+        n = tud_cdc_write(&g_replies[pos], n);
+        if (n == 0)
+            break;
+        g_replies_tail += n;
+        wrote = true;
+    }
+    if (wrote)
+        tud_cdc_write_flush();
+}
 
 void
 weft_usb_link_init(void)
@@ -36,6 +75,7 @@ void
 weft_usb_link_task(void)
 {
     tud_task();
+    wf_pump_replies();
 }
 
 bool
@@ -44,27 +84,10 @@ weft_usb_link_connected(void)
     return tud_cdc_connected();
 }
 
-/* wait until the TX FIFO can take @len bytes; false if the host stopped reading */
-static bool
-wf_wait_tx_room(uint32_t len)
+bool
+weft_usb_link_reply_room(void)
 {
-    while (tud_cdc_write_available() < len) {
-        const uint32_t room = tud_cdc_write_available();
-        tud_cdc_write_flush();
-        tud_task();
-        if (!tud_cdc_connected())
-            return false;
-
-        /* the stall clock keeps running across calls, so a host that does not read costs
-         * the main loop WEFT_TX_STALL_TIMEOUT_US once, not for every frame */
-        const uint64_t now = time_us_64();
-        if (g_tx_wait_since_us == 0 || tud_cdc_write_available() > room)
-            g_tx_wait_since_us = now;
-        else if (now - g_tx_wait_since_us > WEFT_TX_STALL_TIMEOUT_US)
-            return false;
-    }
-    g_tx_wait_since_us = 0;
-    return true;
+    return WEFT_REPLY_QUEUE_SIZE - wf_replies_queued() >= WEFT_REPLY_MAX_FRAME;
 }
 
 bool
@@ -72,46 +95,63 @@ weft_usb_link_send(WeftMsgType type, uint8_t seq, const void *payload, uint16_t 
 {
     if (!tud_cdc_connected())
         return false;
-    const size_t total = weft_frame_encode(g_tx_frame, sizeof(g_tx_frame), type, seq, payload, len);
-    if (total == 0 || !wf_wait_tx_room((uint32_t)total))
+    const size_t total = weft_frame_encode(g_tx_frame, WEFT_REPLY_MAX_FRAME, type, seq, payload, len);
+    if (total == 0 || total > WEFT_REPLY_QUEUE_SIZE - wf_replies_queued())
         return false;
 
-    tud_cdc_write(g_tx_frame, (uint32_t)total);
-    tud_cdc_write_flush();
+    for (size_t i = 0; i < total; i++)
+        g_replies[(g_replies_head + i) % WEFT_REPLY_QUEUE_SIZE] = g_tx_frame[i];
+    g_replies_head += total;
+    wf_pump_replies();
     return true;
 }
 
 bool
 weft_usb_link_send_unsolicited(WeftMsgType type, const void *payload, uint16_t len)
 {
-    /* only count frames that were sent, so the host sees no gaps */
-    if (!weft_usb_link_send(type, g_dev_seq, payload, len))
+    if (!tud_cdc_connected())
         return false;
+    /* a queued reply may already be partly in the TX FIFO, and frames must not interleave */
+    if (wf_replies_queued() > 0 || tud_cdc_write_available() < (uint32_t)WEFT_ENCODED_MAX(len))
+        return false;
+
+    const size_t total = weft_frame_encode(g_tx_frame, sizeof(g_tx_frame), type, g_dev_seq, payload, len);
+    if (total == 0)
+        return false;
+    tud_cdc_write(g_tx_frame, (uint32_t)total);
+    tud_cdc_write_flush();
+    /* g_dev_seq only advances for sent frames, so a SEQ gap on the host means a lost message */
     g_dev_seq++;
     return true;
 }
 
-void
-weft_usb_link_drain(uint32_t ms)
+bool
+weft_usb_link_flush(uint32_t timeout_ms)
 {
-    const uint64_t until = time_us_64() + ms * 1000ull;
-    while (time_us_64() < until) {
-        tud_task();
-        tud_cdc_write_flush();
+    const uint64_t until = time_us_64() + timeout_ms * 1000ull;
+    while (wf_replies_queued() > 0 || tud_cdc_write_available() < CFG_TUD_CDC_TX_BUFSIZE) {
+        if (!tud_cdc_connected() || time_us_64() >= until)
+            return false;
+        weft_usb_link_task();
     }
+
+    /* the last transfer may still be in the endpoint buffer, give the host 20ms to fetch it */
+    const uint64_t settle = time_us_64() + 20000;
+    while (time_us_64() < settle)
+        tud_task();
+    return true;
 }
 
 void
-weft_usb_link_clear_tx(void)
+weft_usb_link_discard(void)
 {
+    g_replies_head = g_replies_tail = 0;
     tud_cdc_write_clear();
-    g_tx_wait_since_us = 0;
+    tud_cdc_read_flush();
 }
 
 uint32_t
 weft_usb_link_read(uint8_t *buf, uint32_t cap)
 {
-    if (!tud_cdc_available())
-        return 0;
     return tud_cdc_read(buf, cap);
 }

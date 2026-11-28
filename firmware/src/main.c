@@ -29,11 +29,17 @@
 
 static WeftDecoder g_decoder;
 
+/* received bytes not yet fed to the decoder */
+static uint8_t g_rx_buf[256];
+static uint32_t g_rx_len;
+static uint32_t g_rx_pos;
+
 /* active streams, a session is open while g_streams != 0 */
 static WeftStreamMask g_streams;
 
-/* stream data that could not be sent yet, because the host did not read */
+/* events lost to queue overflow, not yet reported to the host */
 static uint32_t g_lost_events;
+/* ADC block still waiting for room in the TX FIFO */
 static uint8_t g_adc_payload[WEFT_MAX_PAYLOAD];
 static uint16_t g_adc_payload_len;
 
@@ -284,7 +290,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
             return;
         wf_reset_all();
         wf_send_result(d, WEFT_ERROR_NONE);
-        weft_usb_link_drain(50); /* let the ACK leave before the USB controller disappears */
+        weft_usb_link_flush(500); /* let the ACK leave before the USB controller disappears */
         rom_reset_usb_boot_extra(-1, 0, false);
         return;
 
@@ -298,16 +304,22 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
  * Main loop
  */
 
+/*
+ * Take a request only while its reply is sure to fit in the queue. Otherwise the requests stay
+ * in the RX FIFO, and once that is full the host's writes stall until we catch up.
+ */
 static void
 wf_pump_rx(void)
 {
-    uint8_t buf[256];
-    uint32_t n;
-    while ((n = weft_usb_link_read(buf, sizeof(buf))) > 0) {
-        for (uint32_t i = 0; i < n; i++) {
-            if (weft_decoder_push(&g_decoder, buf[i]))
-                wf_dispatch(&g_decoder, time_us_64());
+    while (weft_usb_link_reply_room()) {
+        if (g_rx_pos == g_rx_len) {
+            g_rx_pos = 0;
+            g_rx_len = weft_usb_link_read(g_rx_buf, sizeof(g_rx_buf));
+            if (g_rx_len == 0)
+                return;
         }
+        if (weft_decoder_push(&g_decoder, g_rx_buf[g_rx_pos++]))
+            wf_dispatch(&g_decoder, time_us_64());
     }
 }
 
@@ -317,7 +329,7 @@ wf_pump_digital_events(void)
     WeftMsgDigitalEvent ev;
     for (int i = 0; i < WEFT_MAX_EVENTS_PER_LOOP && weft_pins_peek_event(&ev); i++) {
         if (!weft_usb_link_send_unsolicited(WEFT_MSG_DIGITAL_EVENT, &ev, sizeof(ev)))
-            return; /* keep it queued until the host reads again */
+            return; /* stays queued, retried on the next pass */
         weft_pins_consume_event();
     }
 
@@ -332,7 +344,6 @@ wf_pump_digital_events(void)
 static void
 wf_pump_adc_blocks(void)
 {
-    /* a block that could not be sent stays in g_adc_payload until it can */
     if (g_adc_payload_len == 0)
         g_adc_payload_len = weft_adc_stream_take_block(g_adc_payload);
     if (g_adc_payload_len > 0 && weft_usb_link_send_unsolicited(WEFT_MSG_ADC_BLOCK, g_adc_payload, g_adc_payload_len))
@@ -376,7 +387,8 @@ main(void)
 
         const bool connected = weft_usb_link_connected();
         if (was_connected && !connected) {
-            weft_usb_link_clear_tx();
+            weft_usb_link_discard();
+            g_rx_len = g_rx_pos = 0;
             weft_decoder_init(&g_decoder);
             /* reset only if a session was running, so programs that just probe the port leave the pins alone */
             if (g_streams != 0)
