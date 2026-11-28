@@ -23,6 +23,16 @@ struct AnalogChunk {
 };
 
 /**
+ * The board's answer to a CmdSetAdc, with the channel mask and period that were requested.
+ */
+struct AdcAnswer {
+    uint16_t channelMask{0};
+    uint32_t requestedPeriodNs{0};
+    std::optional<weft::AdcTiming> timing{}; ///< unset if the board rejected the configuration
+    QString problem{};                       ///< why it was rejected
+};
+
+/**
  * Link and session statistics, sent a few times per second while a board is connected.
  */
 struct LinkStats {

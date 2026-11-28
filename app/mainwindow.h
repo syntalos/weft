@@ -23,6 +23,7 @@ class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
 class QSpinBox;
+class QTimer;
 class PinTable;
 class RttHistogram;
 class ScopeView;
@@ -51,7 +52,11 @@ private:
     void rebootToBootsel();
     void startLoopback();
     void updateActions();
+    uint32_t adcPeriodNs() const;
     void updateAdcInfo();
+    void adcSettingsChanged();
+    void sendAdcConfig();
+    void adcAnswered(const AdcAnswer &answer);
 
     void boardOpened(const weft::BoardInfo &info);
     void boardClosed(const QString &note);
@@ -76,6 +81,10 @@ private:
     bool m_busy{false};
     bool m_streaming{false};
     bool m_loopbackRunning{false};
+    bool m_adcRateValid{true};
+    /// the board's answer to the last CmdSetAdc, see updateAdcInfo()
+    std::optional<AdcAnswer> m_adcAnswer;
+    QTimer *m_adcConfigTimer;
     qint64 m_eventCount{0};
     QElapsedTimer m_pinValueClock;
 

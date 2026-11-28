@@ -59,6 +59,8 @@ public:
     void open(const QString &portName);
     void close();
     void send(const weft::Command &command);
+    /// send a CmdSetAdc to get the board's AdcTiming, answered with adcAnswered()
+    void configureAdc(uint16_t channelMask, uint32_t periodNs);
     void startStreams(uint16_t adcChannelMask, uint32_t adcPeriodNs);
     void stopStreams();
     void runLoopback(const LoopbackParams &params);
@@ -74,6 +76,8 @@ signals:
     void analogData(const AnalogChunk &chunk);
     void digitalValue(int gpio, bool level);
     void analogValue(int channel, int value);
+    /// the board's answer to a CmdSetAdc, from configureAdc() or startStreams()
+    void adcAnswered(const AdcAnswer &answer);
     void linkStats(const LinkStats &stats);
     void loopbackProgress(const LoopbackReport &report);
 

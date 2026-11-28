@@ -23,6 +23,7 @@
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -39,6 +40,10 @@ namespace
 
 constexpr int MAX_LOG_LINES = 5000;
 constexpr int PIN_VALUE_INTERVAL_MS = 250;
+// sendAdcConfig() runs once the ADC rate and analog pins have not changed for this long
+constexpr int ADC_CONFIG_DELAY_MS = 300;
+// upper end of the ADC rate field until a board reports its limit
+constexpr double ADC_RATE_FIELD_MAX = 1e6;
 const QString NO_VALUE = QStringLiteral("–");
 
 /// on Windows, the description is not the USB product string, so only the USB IDs can match
@@ -70,7 +75,8 @@ QLabel *valueLabel()
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
-      m_worker(new BoardWorker)
+      m_worker(new BoardWorker),
+      m_adcConfigTimer(new QTimer(this))
 {
     setWindowTitle(tr("Weft Workbench"));
     resize(1150, 800);
@@ -85,6 +91,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_worker, &BoardWorker::analogData, this, &MainWindow::showAnalogData);
     connect(m_worker, &BoardWorker::linkStats, this, &MainWindow::showLinkStats);
     connect(m_worker, &BoardWorker::loopbackProgress, this, &MainWindow::showLoopbackProgress);
+    connect(m_worker, &BoardWorker::adcAnswered, this, &MainWindow::adcAnswered);
     m_workerThread.setObjectName(QStringLiteral("BoardWorker"));
     m_workerThread.start(QThread::HighPriority);
 
@@ -105,7 +112,8 @@ MainWindow::MainWindow(QWidget *parent)
     toolbar->addSeparator();
     toolbar->addWidget(new QLabel(tr("ADC rate ")));
     m_rateSpin = new QDoubleSpinBox;
-    m_rateSpin->setRange(0.1, 500000);
+    // lowest rate whose period still fits into 32 bit of nanoseconds
+    m_rateSpin->setRange(0.3, ADC_RATE_FIELD_MAX);
     m_rateSpin->setDecimals(1);
     m_rateSpin->setValue(1000);
     m_rateSpin->setSuffix(tr(" Hz"));
@@ -119,7 +127,10 @@ MainWindow::MainWindow(QWidget *parent)
         this,
         &MainWindow::rebootToBootsel);
     m_bootselAction->setToolTip(tr("Reboot the board into its USB bootloader, to flash new firmware"));
-    connect(m_rateSpin, &QDoubleSpinBox::valueChanged, this, &MainWindow::updateAdcInfo);
+    connect(m_rateSpin, &QDoubleSpinBox::valueChanged, this, &MainWindow::adcSettingsChanged);
+    m_adcConfigTimer->setSingleShot(true);
+    m_adcConfigTimer->setInterval(ADC_CONFIG_DELAY_MS);
+    connect(m_adcConfigTimer, &QTimer::timeout, this, &MainWindow::sendAdcConfig);
 
     auto *tabs = new QTabWidget;
     tabs->addTab(createPinsPage(), tr("Pins"));
@@ -189,7 +200,7 @@ QWidget *MainWindow::createPinsPage()
             worker->send(command);
         });
     });
-    connect(m_pinTable, &PinTable::analogPinsChanged, this, &MainWindow::updateAdcInfo);
+    connect(m_pinTable, &PinTable::analogPinsChanged, this, &MainWindow::adcSettingsChanged);
     connect(m_worker, &BoardWorker::digitalValue, m_pinTable, &PinTable::showDigitalValue);
     connect(m_worker, &BoardWorker::analogValue, m_pinTable, &PinTable::showAnalogValue);
     return page;
@@ -386,19 +397,9 @@ void MainWindow::toggleStreaming()
     }
 
     const uint16_t mask = m_pinTable->analogChannelMask();
-    const auto channelCount = static_cast<unsigned>(std::popcount(mask));
-    const auto periodNs = static_cast<uint32_t>(std::lround(1e9 / m_rateSpin->value()));
-    if (channelCount > 0 && !weft::adcTimingFor(periodNs, channelCount).has_value()) {
-        showMessage(
-            tr("The ADC can sample %1 channel(s) at %2 Hz each at most.")
-                .arg(channelCount)
-                .arg(Plot::formatNumber(weft::maxAdcRateHz(channelCount), 0)),
-            true);
-        return;
-    }
-
+    const uint32_t periodNs = adcPeriodNs();
     QStringList names;
-    for (unsigned channel = 0; channel < 16; channel++) {
+    for (unsigned channel = 0; (mask >> channel) != 0; channel++) {
         if ((mask >> channel) & 1u)
             names.append(tr("ADC %1 (GPIO %2)").arg(channel).arg(m_board->adcBasePin + channel));
     }
@@ -459,53 +460,101 @@ void MainWindow::startLoopback()
 void MainWindow::updateActions()
 {
     const bool connected = m_board.has_value();
+    const bool idle = connected && !m_busy && !m_loopbackRunning;
     m_portCombo->setEnabled(!connected && !m_busy);
     m_refreshAction->setEnabled(!connected && !m_busy);
     m_connectAction->setEnabled(!m_busy);
     m_connectAction->setText(connected ? tr("Disconnect") : tr("Connect"));
     m_connectAction->setIcon(QIcon::fromTheme(connected ? "network-disconnect" : "network-connect"));
-    m_streamAction->setEnabled(connected && !m_busy && !m_loopbackRunning);
+    m_streamAction->setEnabled(idle && (m_streaming || m_adcRateValid));
     m_streamAction->setText(m_streaming ? tr("Stop streaming") : tr("Start streaming"));
     m_streamAction->setIcon(QIcon::fromTheme(m_streaming ? "media-playback-stop" : "media-playback-start"));
     m_rateSpin->setEnabled(!m_streaming);
-    m_bootselAction->setEnabled(connected && !m_busy && !m_loopbackRunning);
+    m_bootselAction->setEnabled(idle);
     m_pinTable->setEnabled(connected && !m_busy);
-    m_lbStart->setEnabled(connected && !m_busy && !m_loopbackRunning);
+    m_lbStart->setEnabled(idle);
     m_streamLabel->setText(m_streaming ? tr("Streaming") : (connected ? tr("Idle") : QString()));
+}
+
+uint32_t MainWindow::adcPeriodNs() const
+{
+    return static_cast<uint32_t>(std::lround(1e9 / m_rateSpin->value()));
 }
 
 void MainWindow::updateAdcInfo()
 {
     const uint16_t mask = m_pinTable->analogChannelMask();
-    const auto channelCount = static_cast<unsigned>(std::popcount(mask));
+    const auto channelCount = std::popcount(mask);
+    const weft::CmdSetAdc adc{.channelMask = mask, .periodNs = adcPeriodNs()};
+    // analogChannelMask() is 0 without a board
+    const auto valid = m_board.has_value() && channelCount > 0 ? weft::validate(adc, *m_board) : weft::Result<void>{};
+    // m_adcAnswer only counts if it answers the current channel mask and period
+    const bool answered = m_adcAnswer.has_value() && m_adcAnswer->channelMask == mask
+                          && m_adcAnswer->requestedPeriodNs == adc.periodNs;
+    m_adcRateValid = valid.has_value() && (!answered || m_adcAnswer->timing.has_value());
+    updateActions();
+
     if (channelCount == 0) {
         m_adcInfoLabel->setText(
             tr("No pin is configured as analog input. Choose “analog input” as mode on the Pins page to stream it."));
         return;
     }
-    const auto periodNs = static_cast<uint32_t>(std::lround(1e9 / m_rateSpin->value()));
-    const auto timing = weft::adcTimingFor(periodNs, channelCount);
-    if (!timing.has_value()) {
-        m_adcInfoLabel->setText(tr("Too fast: with %1 channel(s), the ADC samples each at %2 Hz at most.")
-                                    .arg(channelCount)
-                                    .arg(Plot::formatNumber(weft::maxAdcRateHz(channelCount), 0)));
+    if (!valid) {
+        m_adcInfoLabel->setText(qstr(valid.error().message));
+        return;
+    }
+    if (answered && !m_adcAnswer->timing.has_value()) {
+        m_adcInfoLabel->setText(m_adcAnswer->problem);
         return;
     }
     QString text = tr("%1 channel(s), each sampled at %2 Hz.")
                        .arg(channelCount)
                        .arg(Plot::formatNumber(m_rateSpin->value(), m_rateSpin->decimals()));
-    // the ADC clock divides in steps of 1/256 cycle, which not every rate fits exactly
-    const double exact = timing->rateHz();
-    if (std::abs(exact - m_rateSpin->value()) > exact * 1e-9)
-        text += tr(" The ADC clock gets closest with %1 Hz.").arg(Plot::formatNumber(exact, 4));
+    // not every rate is exact, the board samples at the closest one it can do
+    if (answered) {
+        const double exact = m_adcAnswer->timing->rateHz();
+        if (std::abs(exact - m_rateSpin->value()) > exact * 1e-9)
+            text += tr(" The board gets closest with %1 Hz.").arg(Plot::formatNumber(exact, 4));
+    }
     m_adcInfoLabel->setText(text);
+}
+
+void MainWindow::adcSettingsChanged()
+{
+    updateAdcInfo();
+    m_adcConfigTimer->start();
+}
+
+void MainWindow::sendAdcConfig()
+{
+    // skip while streams start or run, startStreams() sends its own CmdSetAdc
+    const uint16_t mask = m_pinTable->analogChannelMask();
+    if (!m_board.has_value() || m_busy || m_streaming || mask == 0)
+        return;
+    const weft::CmdSetAdc adc{.channelMask = mask, .periodNs = adcPeriodNs()};
+    if (!weft::validate(adc, *m_board))
+        return;
+    if (m_adcAnswer.has_value() && m_adcAnswer->channelMask == mask && m_adcAnswer->requestedPeriodNs == adc.periodNs)
+        return;
+    inWorker([worker = m_worker, adc] {
+        worker->configureAdc(adc.channelMask, adc.periodNs);
+    });
+}
+
+void MainWindow::adcAnswered(const AdcAnswer &answer)
+{
+    m_adcAnswer = answer;
+    updateAdcInfo();
 }
 
 void MainWindow::boardOpened(const weft::BoardInfo &info)
 {
     m_busy = false;
     m_board = info;
+    m_adcAnswer.reset();
     m_pinTable->setBoard(info);
+    if (info.adcMaxRate > 0)
+        m_rateSpin->setMaximum(info.adcMaxRate);
     const QString description = tr("%1 · %2 · firmware %3 · protocol %4.%5 · serial number %6")
                                     .arg(
                                         qstr(info.boardName),
@@ -526,6 +575,7 @@ void MainWindow::boardClosed(const QString &note)
 {
     m_busy = false;
     m_board.reset();
+    m_adcAnswer.reset();
     m_loopbackRunning = false;
     m_pinTable->setBoard(std::nullopt);
     m_boardLabel->setText(tr("Not connected"));

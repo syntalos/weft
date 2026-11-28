@@ -178,6 +178,15 @@ bool BoardWorker::queue(const weft::Command &command, uint64_t tag)
     return false;
 }
 
+void BoardWorker::configureAdc(uint16_t channelMask, uint32_t periodNs)
+{
+    // the board refuses a CmdSetAdc while the ADC stream runs, startStreams() sends its own
+    if (!m_board || m_streaming)
+        return;
+    queue(weft::CmdSetAdc{.channelMask = channelMask, .periodNs = periodNs});
+    writePending();
+}
+
 void BoardWorker::startStreams(uint16_t adcChannelMask, uint32_t adcPeriodNs)
 {
     if (!m_board || m_streaming) {
@@ -213,7 +222,14 @@ void BoardWorker::handleReply(const weft::Command &command, uint64_t tag, const 
     if (!result)
         emit message(qstr(result.error().message), true);
 
-    if (std::holds_alternative<weft::CmdSetAdc>(command)) {
+    if (const auto *adc = std::get_if<weft::CmdSetAdc>(&command)) {
+        AdcAnswer answer{.channelMask = adc->channelMask, .requestedPeriodNs = adc->periodNs};
+        if (result)
+            answer.timing = std::get<weft::AdcTiming>(*result);
+        else
+            answer.problem = qstr(result.error().message);
+        emit adcAnswered(answer);
+
         if (tag != START_STREAMS_TAG)
             return;
         if (result)
