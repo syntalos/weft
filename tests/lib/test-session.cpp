@@ -205,7 +205,7 @@ TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
     CHECK(info.adcExtChannelMask == 0x7);
     CHECK(info.adcMaxRate == 350000);
     CHECK(info.isReserved(29));
-    CHECK(std::holds_alternative<weft::BoardInfo>(*handler.replies.at(0).result));
+    CHECK(std::holds_alternative<weft::BoardInfo>(*lastReply().result));
 }
 
 TEST_CASE_METHOD(Fixture, "Requests are validated once the board has identified itself")
@@ -339,12 +339,16 @@ TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
     CHECK(session.stats().droppedAdcBlocks == 2);
 }
 
-TEST_CASE_METHOD(Fixture, "Odd ADC block layouts are rejected")
+TEST_CASE("Columns map to channels for sparse channel masks")
 {
     weft::AdcBlock block;
     block.channelMask = 0x5;
+    CHECK(block.columnChannel(0) == 0);
     CHECK(block.columnChannel(1) == 2);
+}
 
+TEST_CASE_METHOD(Fixture, "Odd ADC block layouts are rejected")
+{
     board.emitAdcBlock(0x3, 1000000, 0, {1, 2, 3}); // not a whole number of rows
     board.emitAdcBlock(0x0, 1000000, 0, {1, 2});    // no channels
     deliver();
@@ -359,7 +363,7 @@ TEST_CASE_METHOD(Fixture, "Broken and unknown frames are counted, not delivered"
     board.emit(0x7e, 0, nullptr, 0);
     auto data = board.takeOutput();
 
-    // garbage first, then a frame with a corrupted CRC
+    // line noise, then the short event and the unknown type, then a frame with one flipped bit
     const std::vector<std::byte> junk = {std::byte{'A'}, std::byte{'T'}, std::byte{'\r'}, std::byte{'\n'}};
     session.receive(junk, handler);
     session.receive(data, handler);
@@ -370,6 +374,7 @@ TEST_CASE_METHOD(Fixture, "Broken and unknown frames are counted, not delivered"
 
     CHECK(handler.events.empty());
     CHECK(session.stats().malformedMessages == 2);
+    // the flipped bit may break the COBS framing instead of the CRC
     CHECK(session.stats().crcErrors + session.stats().framingErrors >= 1);
 
     // the link recovers right away
@@ -593,7 +598,7 @@ TEST_CASE("The output queue and requests in flight are limited")
     CHECK(tooMany.error().kind == weft::ErrorKind::QueueFull);
     CHECK(session.requestsInFlight() == 256);
 
-    // answering one frees a slot
+    // answering frees the slots
     FakeBoard board(clock);
     RecordingHandler handler;
     exchange(session, board, handler);
