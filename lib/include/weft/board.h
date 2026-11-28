@@ -44,7 +44,7 @@ Result<void> validate(const BoardConfig &config, const BoardInfo &board);
  *   weft::SerialPort port;
  *   if (auto r = port.open(path); !r)
  *       return r;
- *   weft::Board board(port, handler);
+ *   weft::Board board(port, handler, {.pingInterval = 100ms});
  *   const auto info = board.connect();
  *   ...
  *   board.configure(config);
@@ -81,9 +81,8 @@ public:
     Result<BoardInfo> connect();
 
     /** Send a request and wait for its reply. A NACK fails with ErrorKind::Rejected. */
-    Result<ReplyValue> request(
-        const Command &command,
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(500));
+    Result<ReplyValue> request(const Command &command);
+    Result<ReplyValue> request(const Command &command, std::chrono::milliseconds timeout);
 
     /**
      * Validate @p config and send its requests in order, stopping at the first one that fails.
@@ -98,8 +97,8 @@ public:
     unsigned calibrateClock(unsigned exchanges = 48);
 
     /**
-     * Write pending output, then wait at most @p timeout for input and dispatch it to the
-     * handler. Simple programs can call this in a loop instead of running their own.
+     * Run Session::service(), write pending output, then wait at most @p timeout for input
+     * and dispatch it to the handler. Simple programs can call this in a loop.
      */
     Result<void> processEvents(std::chrono::milliseconds timeout);
 

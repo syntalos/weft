@@ -176,6 +176,22 @@ TEST_CASE_METHOD(Fixture, "processEvents() reads input even without a timeout")
     CHECK(handler.events.size() == 1);
 }
 
+TEST_CASE_METHOD(Fixture, "processEvents() sends pings and expires requests")
+{
+    weft::Board pinging(transport, handler, {.hostClock = clock.hostClock(), .pingInterval = 100ms, .requestTimeout = 200ms});
+    REQUIRE(pinging.connect());
+    REQUIRE(pinging.processEvents(0ms));
+    CHECK(fake.requestsOfType(WEFT_MSG_PING).size() == 1);
+    CHECK(handler.pingExchanges.size() == 1);
+
+    fake.silent = true;
+    REQUIRE(pinging.session().send(weft::CmdIdentify{}, 7));
+    for (int i = 0; i < 10; i++)
+        REQUIRE(pinging.processEvents(100ms));
+    REQUIRE(handler.replies.size() == 1);
+    CHECK(handler.replies[0].result.error().kind == weft::ErrorKind::Timeout);
+}
+
 TEST_CASE_METHOD(Fixture, "Partly written output is not sent again")
 {
     REQUIRE(board.connect());

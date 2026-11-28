@@ -33,6 +33,10 @@ using HostClock = std::function<int64_t()>;
 
 struct SessionOptions {
     HostClock hostClock{steadyClockUs};
+    /// how often service() sends a ping to keep the clock estimate up to date, 0 = never
+    std::chrono::microseconds pingInterval{0};
+    /// service() fails requests that have waited this long for their reply
+    std::chrono::microseconds requestTimeout{std::chrono::seconds(1)};
     size_t clockWindow{64};              ///< accepted ping exchanges the clock offset is estimated from
     size_t maxPendingOutput{256 * 1024}; ///< send() fails once this many bytes wait to be written
 };
@@ -56,9 +60,9 @@ struct SessionStats {
 /**
  * Receives what Session decodes. All methods do nothing by default.
  *
- * They are called from within Session::receive() and Session::expireRequests(), on the
- * thread that called them. Handlers may send new requests, but must not call receive(),
- * expireRequests() or reset() themselves.
+ * They are called from within Session::receive() and Session::service(), on the thread that
+ * called them. Handlers may send new requests, but must not call receive(), service(), reset()
+ * or any blocking Board method themselves.
  */
 class SessionHandler
 {
@@ -86,28 +90,13 @@ public:
 /**
  * The host side of the Weft protocol, without any I/O.
  *
- * Session turns requests into bytes and received bytes into decoded messages, matches
- * replies to requests and keeps the clock offset estimate up to date. It never reads or
- * writes anything itself, so it fits into whatever I/O model a program uses: a poll()
- * loop, Qt signals, or the blocking Board helper. Bytes to send collect in an output
- * queue, which the program writes to the port and then consumes.
+ * Session encodes requests, decodes received bytes, matches replies to requests and keeps
+ * the clock estimate up to date. Bytes to send collect in an output queue, which the
+ * program writes to the port and then consumes.
  *
- * A typical event loop:
- *
- * @code
- *   // the port became readable: take the host time first, it dates ping replies
- *   const int64_t rxTime = clock();
- *   session.receive(readBytes(), handler, rxTime);
- *
- *   // something to send
- *   session.send(weft::CmdWriteDigital{.pin = 12, .level = true}, lineId);
- *
- *   // the port is writable, or something was just queued
- *   const size_t n = writeBytes(session.pendingOutput());
- *   session.consumeOutput(n);
- * @endcode
- *
- * Session is not thread-safe.
+ * Once a board is set up (see Board), programs talk to it through the session alone: send()
+ * requests, get the outcome in SessionHandler::onReply(), and call service() regularly for
+ * pings and request timeouts. weft.h has an example of such an event loop.
  */
 class Session
 {
@@ -132,14 +121,29 @@ public:
     Result<RequestId> send(const Command &command, uint64_t tag = 0);
 
     /**
-     * Queue a ping, timestamped with the host clock.
-     * Its reply is consumed by the session and only reported via onClockSample().
+     * Queue a ping, timestamped with the host clock. service() does this on its own if
+     * SessionOptions::pingInterval is set. The answer is reported via onPingExchange(),
+     * a NACK or timeout of a ping is not reported.
      *
-     * Send pings at irregular intervals. USB moves data in 1 ms frames, and pings with a fixed
-     * period keep hitting the same phase of that frame clock, which may be one with a slow round
-     * trip; the congestion filter then rejects nearly every exchange for a long time.
+     * Programs that send pings themselves should vary the period, as pings that always hit
+     * the same phase of the 1 ms USB frame can all end up rejected as congested.
      */
     Result<RequestId> sendPing();
+
+    /**
+     * Run what is due: send a ping if one is due, and fail requests that have waited longer
+     * than SessionOptions::requestTimeout.
+     *
+     * @return How long until service() needs to run again, at most the request timeout.
+     *         Timers with whole-millisecond resolution spread pings less evenly over the USB frame.
+     */
+    std::chrono::microseconds service(SessionHandler &handler);
+
+    /**
+     * Change SessionOptions::pingInterval, e.g. to ping faster while a clock synchronizer calibrates.
+     * The ping schedule restarts with the next service() call.
+     */
+    void setPingInterval(std::chrono::microseconds interval);
 
     /**
      * Stop waiting for a request's reply, e.g. after giving up on it.
@@ -166,9 +170,6 @@ public:
      *                 Taken from the host clock if not set.
      */
     void receive(std::span<const std::byte> data, SessionHandler &handler, std::optional<int64_t> rxHostUs = {});
-
-    /** Fail requests that have waited longer than @p maxAge, reporting them as timed out. */
-    void expireRequests(std::chrono::microseconds maxAge, SessionHandler &handler);
 
     size_t requestsInFlight() const;
 

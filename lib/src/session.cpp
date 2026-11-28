@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <type_traits>
@@ -25,12 +26,26 @@ namespace weft
 
 using detail::makeError;
 using detail::Overloaded;
+using std::chrono::microseconds;
 
 int64_t steadyClockUs()
 {
     using namespace std::chrono;
     return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
 }
+
+namespace detail
+{
+
+std::chrono::microseconds pingPhase(uint64_t index)
+{
+    constexpr double GOLDEN_RATIO_FRACTION = 0.6180339887498949;
+    constexpr double USB_FRAME_US = 1000.0;
+    const double phase = std::fmod(static_cast<double>(index) * GOLDEN_RATIO_FRACTION, 1.0);
+    return std::chrono::microseconds(std::lround(phase * USB_FRAME_US));
+}
+
+} // namespace detail
 
 void SessionHandler::onDigitalEvent(const DigitalEvent &) {}
 
@@ -237,6 +252,10 @@ public:
     uint8_t lastSeq{0};
     size_t inFlight{0};
 
+    // automatic pings: the next one is due at pingGridUs plus pingPhase(pingIndex)
+    std::optional<int64_t> pingGridUs;
+    uint64_t pingIndex{0};
+
     std::optional<BoardInfo> board;
     SessionStats stats;
 
@@ -247,6 +266,11 @@ public:
     size_t pendingBytes() const
     {
         return out.size() - outOff;
+    }
+
+    int64_t nextPingUs() const
+    {
+        return *pingGridUs + detail::pingPhase(pingIndex).count();
     }
 
     void release(uint8_t seq)
@@ -299,6 +323,14 @@ public:
         return static_cast<RequestId>(seq);
     }
 
+    Result<RequestId> queuePing()
+    {
+        EncodedRequest req;
+        req.type = WEFT_MSG_PING;
+        req.set(WeftMsgPing{static_cast<uint64_t>(opts.hostClock())});
+        return queue(req, 0);
+    }
+
     /// the waiting request @p seq of type @p request, nullptr if none (the reply then counts as unmatched)
     PendingRequest *takePending(uint8_t seq, WeftMsgType request)
     {
@@ -332,6 +364,18 @@ public:
                 .tag = req.tag,
                 .result = std::move(result),
             });
+    }
+
+    void expireRequests(int64_t nowUs, SessionHandler &handler)
+    {
+        for (size_t i = 0; i < pending.size(); i++) {
+            const auto &req = pending[i];
+            if (!req.active || nowUs - req.sentUs < opts.requestTimeout.count())
+                continue;
+            const auto message = std::format("No reply to {} after {} ms", req.describe(), (nowUs - req.sentUs) / 1000);
+            const auto seq = static_cast<uint8_t>(i);
+            finish(seq, handler, std::unexpected(makeError(ErrorKind::Timeout, message)));
+        }
     }
 
     void dispatch(SessionHandler &handler, int64_t rxHostUs);
@@ -515,6 +559,8 @@ void Session::reset()
     d->pending.fill(PendingRequest{});
     d->lastSeq = 0;
     d->inFlight = 0;
+    d->pingGridUs.reset();
+    d->pingIndex = 0;
     d->clock.reset();
     d->board.reset();
     d->stats = SessionStats{};
@@ -536,10 +582,42 @@ Result<RequestId> Session::send(const Command &command, uint64_t tag)
 
 Result<RequestId> Session::sendPing()
 {
-    EncodedRequest req;
-    req.type = WEFT_MSG_PING;
-    req.set(WeftMsgPing{static_cast<uint64_t>(d->opts.hostClock())});
-    return d->queue(req, 0);
+    return d->queuePing();
+}
+
+microseconds Session::service(SessionHandler &handler)
+{
+    const int64_t now = d->opts.hostClock();
+    const int64_t interval = d->opts.pingInterval.count();
+    int64_t nextUs = now + d->opts.requestTimeout.count();
+
+    if (interval > 0) {
+        if (!d->pingGridUs.has_value())
+            d->pingGridUs = now;
+        if (now >= d->nextPingUs()) {
+            // a failed ping is no loss, the next one follows soon
+            (void)d->queuePing();
+            d->pingIndex++;
+            // after a stall, continue from now instead of catching up with a burst of pings
+            if (*d->pingGridUs + interval <= now)
+                d->pingGridUs = now;
+            *d->pingGridUs += interval;
+        }
+        nextUs = std::min(nextUs, d->nextPingUs());
+    }
+
+    d->expireRequests(now, handler);
+    for (const auto &req : d->pending) {
+        if (req.active)
+            nextUs = std::min(nextUs, req.sentUs + d->opts.requestTimeout.count());
+    }
+    return microseconds(std::max<int64_t>(nextUs - now, 0));
+}
+
+void Session::setPingInterval(microseconds interval)
+{
+    d->opts.pingInterval = interval;
+    d->pingGridUs.reset();
 }
 
 void Session::cancel(RequestId id)
@@ -575,24 +653,6 @@ void Session::receive(std::span<const std::byte> data, SessionHandler &handler, 
     }
     d->stats.crcErrors = d->dec.crc_errors;
     d->stats.framingErrors = d->dec.framing_errors;
-}
-
-void Session::expireRequests(std::chrono::microseconds maxAge, SessionHandler &handler)
-{
-    const int64_t now = d->opts.hostClock();
-    for (size_t i = 0; i < d->pending.size(); i++) {
-        const auto &req = d->pending[i];
-        if (!req.active || now - req.sentUs <= maxAge.count())
-            continue;
-        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::microseconds(now - req.sentUs));
-        d->finish(
-            static_cast<uint8_t>(i),
-            handler,
-            std::unexpected(makeError(
-                ErrorKind::Timeout,
-                std::format("No reply to {} after {} ms", req.describe(), age.count()))));
-    }
 }
 
 size_t Session::requestsInFlight() const

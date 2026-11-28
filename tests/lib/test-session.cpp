@@ -7,9 +7,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <cstring>
 
 #include "fakeboard.h"
+#include "weft-private.h"
 #include "weft-adc.h"
 
 using Catch::Matchers::ContainsSubstring;
@@ -394,6 +396,56 @@ TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
     CHECK(session.hostToDeviceUs(*host) == board.deviceNowUs());
 }
 
+TEST_CASE("service() sends pings spread over the USB frame")
+{
+    FakeClock clock;
+    weft::Session session({.hostClock = clock.hostClock(), .pingInterval = 100ms});
+    RecordingHandler handler;
+
+    std::vector<int64_t> sent;
+    for (int i = 0; i < 100 && sent.size() < 20; i++) {
+        const auto wait = session.service(handler);
+        if (session.hasPendingOutput()) {
+            sent.push_back(clock.now);
+            session.consumeOutput(session.pendingOutput().size());
+        }
+        clock.advance(wait.count());
+    }
+    REQUIRE(sent.size() == 20);
+    CHECK(sent[0] == 1'000'000); // the first one right away
+
+    std::vector<int64_t> phases;
+    for (size_t i = 0; i < sent.size(); i++) {
+        if (i > 0) {
+            CHECK(sent[i] - sent[i - 1] > 99'000);
+            CHECK(sent[i] - sent[i - 1] < 101'000);
+        }
+        phases.push_back((sent[i] - sent[0]) % 1000);
+        CHECK(phases.back() == weft::detail::pingPhase(i).count());
+    }
+    std::ranges::sort(phases);
+    for (size_t i = 1; i < phases.size(); i++)
+        CHECK(phases[i] - phases[i - 1] < 100);
+
+    // unanswered pings expire silently, the ones of the last second still wait
+    CHECK(handler.replies.empty());
+    CHECK(session.requestsInFlight() == 10);
+}
+
+TEST_CASE("service() waits for the request timeout without pings, and pings after setPingInterval()")
+{
+    FakeClock clock;
+    weft::Session session({.hostClock = clock.hostClock()});
+    RecordingHandler handler;
+    CHECK(session.service(handler) == 1s);
+    CHECK_FALSE(session.hasPendingOutput());
+
+    // one ping goes out right away, the next one after the interval plus its phase in the USB frame
+    session.setPingInterval(2ms);
+    CHECK(session.service(handler) == 2ms + weft::detail::pingPhase(1));
+    CHECK(session.hasPendingOutput());
+}
+
 TEST_CASE_METHOD(Fixture, "Unanswered requests time out")
 {
     board.silent = true;
@@ -401,17 +453,18 @@ TEST_CASE_METHOD(Fixture, "Unanswered requests time out")
     REQUIRE(session.sendPing());
     roundTrip();
     CHECK(session.requestsInFlight() == 2);
+    CHECK(session.service(handler) == 1s);
 
     clock.advance(500'000);
-    session.expireRequests(1s, handler);
+    CHECK(session.service(handler) == 500ms);
     CHECK(handler.replies.empty());
 
-    clock.advance(600'000);
-    session.expireRequests(1s, handler);
+    clock.advance(500'000);
+    session.service(handler);
     REQUIRE(handler.replies.size() == 1); // the ping expires silently
     CHECK(handler.replies[0].tag == 9);
     CHECK(handler.replies[0].result.error().kind == weft::ErrorKind::Timeout);
-    CHECK_THAT(handler.replies[0].result.error().message, ContainsSubstring("IDENT_REQ"));
+    CHECK_THAT(handler.replies[0].result.error().message, ContainsSubstring("No reply to IDENT_REQ after 1000 ms"));
     CHECK(session.requestsInFlight() == 0);
 }
 

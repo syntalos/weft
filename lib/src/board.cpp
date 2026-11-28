@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <format>
 #include <thread>
 
@@ -31,7 +30,6 @@ constexpr auto RESET_TIMEOUT = 500ms;
 constexpr auto WRITE_TIMEOUT = 1000ms;
 constexpr auto PING_TIMEOUT = 100ms;
 constexpr auto PING_SPACING_MIN = 1000us;
-constexpr double USB_FRAME_US = 1000.0;
 constexpr auto SHUTDOWN_TIMEOUT = 200ms;
 
 /// passes everything on, except the reply to the one request a blocking call waits for
@@ -159,13 +157,15 @@ public:
     Private(Transport &t, SessionHandler &h, SessionOptions options)
         : transport(t),
           handler(h),
-          session(std::move(options))
+          session(options),
+          requestTimeout(std::chrono::duration_cast<std::chrono::milliseconds>(options.requestTimeout))
     {
     }
 
     Transport &transport;
     SessionHandler &handler;
     Session session;
+    std::chrono::milliseconds requestTimeout;
     std::array<std::byte, 4096> buffer{};
 
     int64_t deadlineIn(std::chrono::microseconds timeout) const
@@ -241,7 +241,7 @@ public:
 };
 
 Board::Board(Transport &transport, SessionHandler &handler, SessionOptions options)
-    : d(std::make_unique<Private>(transport, handler, std::move(options)))
+    : d(std::make_unique<Private>(transport, handler, options))
 {
 }
 
@@ -293,6 +293,11 @@ Result<BoardInfo> Board::connect()
     return info;
 }
 
+Result<ReplyValue> Board::request(const Command &command)
+{
+    return d->request(command, d->requestTimeout);
+}
+
 Result<ReplyValue> Board::request(const Command &command, std::chrono::milliseconds timeout)
 {
     return d->request(command, timeout);
@@ -309,11 +314,11 @@ Result<void> Board::configure(const BoardConfig &config)
 
     // the errors name the pin or the request already
     for (const auto &pin : config.pins) {
-        if (auto r = d->request(pin, 500ms); !r)
+        if (auto r = request(pin); !r)
             return std::unexpected(withContext(r.error(), "Unable to configure the board"));
     }
     if (config.adc.has_value()) {
-        if (auto r = d->request(*config.adc, 500ms); !r)
+        if (auto r = request(*config.adc); !r)
             return std::unexpected(withContext(r.error(), "Unable to configure the board"));
     }
     return {};
@@ -344,18 +349,16 @@ unsigned Board::calibrateClock(unsigned exchanges)
         if (filter.acceptedCount() > acceptedBefore)
             accepted++;
 
-        // With a fixed gap, every ping would hit the same phase of the 1 ms USB frame clock, and
-        // whether that phase is a fast or a slow one is luck. Golden-ratio steps spread the pings
-        // evenly over the frame, so the filter gets to see the fast exchanges.
-        const double phase = std::fmod(i * 0.6180339887498949, 1.0);
-        std::this_thread::sleep_for(PING_SPACING_MIN + std::chrono::microseconds(std::lround(phase * USB_FRAME_US)));
+        // sleep to spread the pings over the 1 ms USB frame, whole-millisecond read() timeouts are too coarse for that
+        std::this_thread::sleep_for(PING_SPACING_MIN + detail::pingPhase(i));
     }
     return accepted;
 }
 
 Result<void> Board::processEvents(std::chrono::milliseconds timeout)
 {
-    return d->pump(d->handler, d->deadlineIn(timeout));
+    const auto serviceIn = d->session.service(d->handler);
+    return d->pump(d->handler, d->deadlineIn(std::min<std::chrono::microseconds>(timeout, serviceIn)));
 }
 
 void Board::shutdown()
