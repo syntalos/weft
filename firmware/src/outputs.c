@@ -215,10 +215,10 @@ wf_cancel_pulse(WeftOutputState *o)
 static int64_t
 wf_pulse_end_cb(alarm_id_t id, void *user_data)
 {
-    (void)id;
     const uint pin = (uint)(uintptr_t)user_data;
     WeftOutputState *o = &g_out[pin];
-    if (o->pulse_active) {
+    /* a cancelled alarm that was already due still fires once */
+    if (o->pulse_active && o->pulse_alarm == id) {
         o->pulse_active = false;
         wf_apply_value(pin, o->restore);
     }
@@ -277,9 +277,8 @@ wf_execute(const WeftOutputAction *a)
 static int64_t
 wf_sched_fire_cb(alarm_id_t id, void *user_data)
 {
-    (void)id;
     WeftOutputAction *slot = (WeftOutputAction *)user_data;
-    if (slot->used) {
+    if (slot->used && slot->alarm == id) {
         const WeftOutputAction a = *slot;
         slot->used = false;
         wf_execute(&a);
