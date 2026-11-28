@@ -146,8 +146,11 @@ public:
     void setPingInterval(std::chrono::microseconds interval);
 
     /**
-     * Stop waiting for a request's reply, e.g. after giving up on it.
-     * A reply that still arrives is counted in SessionStats::unmatchedReplies.
+     * Stop waiting for the reply to request @p id, without a call to SessionHandler::onReply().
+     * A request that was not written yet is still sent, and a reply that arrives later is counted
+     * in SessionStats::unmatchedReplies. The sequence numbers of cancelled and timed-out requests
+     * are not reused for SessionOptions::requestTimeout, so a late reply is not taken for the
+     * reply to a newer request.
      */
     void cancel(RequestId id);
 

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -239,6 +240,7 @@ public:
         if (!opts.hostClock)
             opts.hostClock = steadyClockUs;
         weft_decoder_init(&dec);
+        reusableFromUs.fill(NEVER_QUARANTINED);
     }
 
     SessionOptions opts;
@@ -251,6 +253,11 @@ public:
     std::array<PendingRequest, 256> pending{};
     uint8_t lastSeq{0};
     size_t inFlight{0};
+    // host time from which the seq of a cancelled or expired request may be used again,
+    // so a late reply to it is not taken for the reply to a newer request
+    std::array<int64_t, 256> reusableFromUs{};
+    // below any host time, as a host clock may start at 0 or below
+    static constexpr int64_t NEVER_QUARANTINED = std::numeric_limits<int64_t>::min();
 
     // automatic pings: the next one is due at pingGridUs plus pingPhase(pingIndex)
     std::optional<int64_t> pingGridUs;
@@ -281,19 +288,33 @@ public:
         inFlight--;
     }
 
+    /// block @p seq for SessionOptions::requestTimeout, as a late reply to it may still arrive
+    void quarantine(uint8_t seq, int64_t nowUs)
+    {
+        reusableFromUs[seq] = nowUs + opts.requestTimeout.count();
+    }
+
+    std::optional<uint8_t> nextFreeSeq() const
+    {
+        const int64_t nowUs = opts.hostClock();
+        for (size_t i = 1; i <= pending.size(); i++) {
+            const auto seq = static_cast<uint8_t>(lastSeq + i);
+            if (!pending[seq].active && reusableFromUs[seq] <= nowUs)
+                return seq;
+        }
+        return std::nullopt;
+    }
+
     Result<RequestId> queue(const EncodedRequest &req, uint64_t tag, PendingRequest extra = {})
     {
         const size_t maxSize = WEFT_ENCODED_MAX(req.len);
         if (pendingBytes() + maxSize + 1 > opts.maxPendingOutput)
             return std::unexpected(
                 makeError(ErrorKind::QueueFull, "The board does not take data fast enough (output queue is full)"));
-        if (inFlight >= pending.size())
+        const auto free = nextFreeSeq();
+        if (!free.has_value())
             return std::unexpected(makeError(ErrorKind::QueueFull, "Too many requests are waiting for a reply"));
-
-        uint8_t seq = lastSeq;
-        do
-            seq++;
-        while (pending[seq].active);
+        const uint8_t seq = *free;
         lastSeq = seq;
 
         if (outOff > OUTPUT_COMPACT_THRESHOLD) {
@@ -374,6 +395,8 @@ public:
                 continue;
             const auto message = std::format("No reply to {} after {} ms", req.describe(), (nowUs - req.sentUs) / 1000);
             const auto seq = static_cast<uint8_t>(i);
+            // quarantine before finish(), as the handler may send a new request right away
+            quarantine(seq, nowUs);
             finish(seq, handler, std::unexpected(makeError(ErrorKind::Timeout, message)));
         }
     }
@@ -559,6 +582,7 @@ void Session::reset()
     d->pending.fill(PendingRequest{});
     d->lastSeq = 0;
     d->inFlight = 0;
+    d->reusableFromUs.fill(Private::NEVER_QUARANTINED);
     d->pingGridUs.reset();
     d->pingIndex = 0;
     d->clock.reset();
@@ -622,7 +646,11 @@ void Session::setPingInterval(microseconds interval)
 
 void Session::cancel(RequestId id)
 {
-    d->release(static_cast<uint8_t>(id));
+    const auto seq = static_cast<uint8_t>(id);
+    if (!d->pending[seq].active)
+        return;
+    d->release(seq);
+    d->quarantine(seq, d->opts.hostClock());
 }
 
 std::span<const std::byte> Session::pendingOutput() const

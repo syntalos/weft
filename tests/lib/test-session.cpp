@@ -468,6 +468,34 @@ TEST_CASE_METHOD(Fixture, "Unanswered requests time out")
     CHECK(session.requestsInFlight() == 0);
 }
 
+TEST_CASE_METHOD(Fixture, "A late reply is not taken for the reply to a newer request")
+{
+    board.silent = true;
+    const auto old = session.send(weft::CmdWriteDigital{.pin = 1}, 1);
+    REQUIRE(old.has_value());
+    roundTrip();
+    clock.advance(1'000'000);
+    session.service(handler);
+    REQUIRE(handler.replies.size() == 1);
+
+    // once around all sequence numbers
+    board.silent = false;
+    for (int i = 0; i < 255; i++)
+        REQUIRE(session.send(weft::CmdIdentify{}));
+    roundTrip();
+    REQUIRE(handler.replies.size() == 256);
+
+    const auto fresh = session.send(weft::CmdWriteDigital{.pin = 1}, 2);
+    REQUIRE(fresh.has_value());
+    CHECK(*fresh != *old);
+    const WeftMsgAck ack{WEFT_MSG_WRITE_DIGITAL};
+    board.emit(WEFT_MSG_ACK, static_cast<uint8_t>(*old), &ack, sizeof(ack));
+    deliver();
+    CHECK(session.stats().unmatchedReplies == 1);
+    CHECK(handler.replies.size() == 256);
+    CHECK(session.requestsInFlight() == 1);
+}
+
 TEST_CASE_METHOD(Fixture, "Output never ends on a full USB packet")
 {
     // 14 + 2 * 22 + 6 = 64 bytes would wait on the board until the next write, so the session appends a flush byte
