@@ -28,13 +28,15 @@ static int g_failures = 0;
 static void
 test_adc_timing(void)
 {
-    /* 1 kHz, 2 channels: 2000 conversions/s -> 24000 cycles -> DMA mode, exact
-     */
+    /* 1 kHz, 2 channels: 2000 conversions/s -> 24000 cycles, DMA mode, exact */
     WeftAdcTiming t = weft_adc_timing_for(1000000, 2);
     CHECK(t.valid);
     CHECK(t.use_dma);
     CHECK_EQ(t.div_reg, (24000u - 1u) * 256u);
     CHECK_EQ(t.period_ns, 1000000u);
+    /* round robin: the second channel is converted half a period after the first */
+    CHECK_EQ(t.column_ticks, 24000u * 256u);
+    CHECK_EQ(t.period_ticks, 2u * t.column_ticks);
 
     /* too fast: 4 channels at 200 kHz = 800 kS/s */
     t = weft_adc_timing_for(5000, 4);
@@ -64,16 +66,18 @@ test_adc_timing(void)
     CHECK(!t.use_dma);
     CHECK_EQ(t.period_us, 50000u);
     CHECK_EQ(t.period_ns, 50000000u);
+    /* the timer starts back-to-back conversions of 96 cycles each */
+    CHECK_EQ(t.column_ticks, 96u * WEFT_ADC_TICKS_PER_CYCLE);
 
     /* 3 channels at 1234 Hz: rounding to the 1/256-cycle divider grid */
     t = weft_adc_timing_for(810373, 3);
     CHECK(t.valid);
     CHECK(t.use_dma);
-    const double cycles = (t.div_reg + 256) / 256.0;
+    const double cycles = (t.div_reg + WEFT_ADC_TICKS_PER_CYCLE) / (double)WEFT_ADC_TICKS_PER_CYCLE;
     const double expect_ns = cycles * 3 * 1e9 / 48e6;
     const double diff = (double)t.period_ns - expect_ns;
     CHECK(diff <= 1.0 && diff >= -1.0);
-    CHECK_EQ(t.period_ticks, (uint64_t)(t.div_reg + 256) * 3);
+    CHECK_EQ(t.period_ticks, (uint64_t)(t.div_reg + WEFT_ADC_TICKS_PER_CYCLE) * 3);
 
     /* very long periods must not overflow period_ns */
     t = weft_adc_timing_for(UINT32_MAX, 1);
@@ -95,21 +99,22 @@ test_adc_row_offset(void)
     CHECK(t.use_dma);
     CHECK_EQ(t.period_ticks, 24859u);
     CHECK_EQ(t.period_ns, 2023u);
-    CHECK_EQ(weft_adc_row_offset_us(&t, 0), 0u);
-    CHECK_EQ(weft_adc_row_offset_us(&t, WEFT_ADC_TICKS_PER_US), 24859u);
+    CHECK_EQ(weft_adc_row_offset_us(t.period_ticks, 0), 0u);
+    CHECK_EQ(weft_adc_row_offset_us(t.period_ticks, WEFT_ADC_TICKS_PER_US), 24859u);
     /* after about an hour, rows * period_ns is off by more than 55 ms */
     const uint64_t rows_per_hour = 1800000000ull;
-    CHECK_EQ(weft_adc_row_offset_us(&t, rows_per_hour), 3641455078ull);
-    CHECK(weft_adc_row_offset_us(&t, rows_per_hour) - rows_per_hour * t.period_ns / 1000u > 55000u);
+    CHECK_EQ(weft_adc_row_offset_us(t.period_ticks, rows_per_hour), 3641455078ull);
+    CHECK(weft_adc_row_offset_us(t.period_ticks, rows_per_hour) - rows_per_hour * t.period_ns / 1000u > 55000u);
 
     /* timer mode: whole microseconds */
     t = weft_adc_timing_for(50000000, 1);
-    CHECK_EQ(weft_adc_row_offset_us(&t, 7), 350000u);
+    CHECK_EQ(weft_adc_ticks_to_us(t.period_ticks), 50000u);
+    CHECK_EQ(weft_adc_row_offset_us(t.period_ticks, 7), 350000u);
 
     /* 30 days at the fastest rate stay far from overflowing */
     t = weft_adc_timing_for(2000, 1);
     const uint64_t rows_per_month = 500000ull * 3600ull * 24ull * 30ull;
-    CHECK_EQ(weft_adc_row_offset_us(&t, rows_per_month), 3600000000ull * 24ull * 30ull);
+    CHECK_EQ(weft_adc_row_offset_us(t.period_ticks, rows_per_month), 3600000000ull * 24ull * 30ull);
 }
 
 int
@@ -117,6 +122,9 @@ main(void)
 {
     test_adc_timing();
     test_adc_row_offset();
+
+    /* the ADC converts at 500 kS/s at most */
+    CHECK_EQ(WEFT_ADC_MAX_RATE, 500000u);
 
     if (g_failures) {
         fprintf(stderr, "FAILED: %d of %d checks\n", g_failures, g_checks);

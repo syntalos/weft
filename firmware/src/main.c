@@ -118,6 +118,7 @@ wf_send_ident(const WeftDecoder *d)
 #endif
         .sys_clock_hz = clock_get_hz(clk_sys),
         .reserved_pin_mask = weft_pins_reserved_mask(),
+        .adc_max_rate = weft_adc_stream_max_rate(),
     };
 #if PICO_RP2040
     r.chip = WEFT_CHIP_RP2040;
@@ -135,13 +136,6 @@ wf_send_ident(const WeftDecoder *d)
     strncpy(r.board, PICO_BOARD, sizeof(r.board) - 1);
 
     weft_usb_link_send(WEFT_MSG_IDENT_REPLY, d->seq, &r, sizeof(r));
-}
-
-static WeftError
-wf_set_adc(const WeftMsgSetAdc *m)
-{
-    const WeftError err = weft_adc_stream_configure(m->channel_mask, m->period_ns, m->block_samples);
-    return err;
 }
 
 static WeftError
@@ -207,8 +201,15 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
 
     case WEFT_MSG_SET_ADC: {
         WeftMsgSetAdc m;
-        if (wf_take_payload(d, &m, sizeof(m)))
-            wf_send_result(d, wf_set_adc(&m));
+        if (!wf_take_payload(d, &m, sizeof(m)))
+            return;
+        WeftMsgAdcConfig r;
+        const WeftError err = weft_adc_stream_configure(m.channel_mask, m.period_ns, m.block_samples, &r);
+        if (err != WEFT_ERROR_NONE) {
+            wf_send_result(d, err);
+            return;
+        }
+        weft_usb_link_send(WEFT_MSG_ADC_CONFIG, d->seq, &r, sizeof(r));
         return;
     }
 

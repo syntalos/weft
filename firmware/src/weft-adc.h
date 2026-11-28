@@ -15,31 +15,29 @@ extern "C" {
 #endif
 
 /**
- * ADC timing helpers shared by the firmware and the host, so both sides agree exactly
- * on the sampling period the hardware will actually produce.
+ * ADC timing of the firmware. Hosts only see the result, in the ADC_CONFIG reply to SET_ADC.
+ * Free of SDK dependencies, so the tests and their simulated board can use it as well.
  *
- * The RP2040/RP2350 ADC is clocked at 48 MHz and needs 96 cycles per conversion. In
- * free-running mode its 16.8 fixed-point divider sets the conversion period to
- * (INT + FRAC/256 + 1) cycles. Channels are converted round-robin, so the per-channel
- * period is nchan conversions. Below the divider's range the firmware falls back to a
- * timer-driven mode with whole-microsecond periods.
+ * The RP2040/RP2350 ADC runs at 48 MHz and needs 96 cycles per conversion. In free-running
+ * mode the 16.8 fixed-point divider sets the conversion period to (INT + FRAC/256 + 1) cycles.
+ * Channels are converted round-robin, so the per-channel period is nchan conversions. Periods
+ * beyond the divider's range use a timer-paced mode with whole-microsecond periods.
  *
- * The ADC ignores a divider trigger while a conversion is still running, and a period of
- * exactly 96 cycles is already too short for that: with any divider period below 97 cycles,
- * conversions are skipped (measured on an RP2350, 96 cycles yield half the rate). Back-to-back
- * conversions at 96 cycles need the divider set to 0 instead.
+ * Divider periods below 97 cycles skip conversions, because the ADC ignores a trigger while it
+ * is still converting (measured on RP2350: 96 cycles give half the rate). Back-to-back
+ * conversions at 96 cycles need the divider set to 0.
  *
- * Periods are computed in ticks of 1/256 ADC clock cycle, the divider's resolution, which
- * represents every possible sampling period exactly.
+ * Periods are kept in ticks of 1/256 ADC cycle, the divider resolution, so they are exact.
  */
 
 #define WEFT_ADC_CLOCK_HZ            48000000u
-#define WEFT_ADC_MIN_CYCLES          96u       /* back-to-back conversions (divider 0) */
-#define WEFT_ADC_MIN_DIV_CYCLES      97u       /* shortest divider period that works */
-#define WEFT_ADC_MAX_DIV_REG         0xFFFFFFu /* INT 0xFFFF, FRAC 0xFF */
-#define WEFT_ADC_TIMER_MIN_PERIOD_US 100u
-#define WEFT_ADC_TIMER_MAX_PERIOD_US (UINT32_MAX / 1000u)
-#define WEFT_ADC_TICKS_PER_US        (WEFT_ADC_CLOCK_HZ / 1000000u * 256u) /* 12288 */
+#define WEFT_ADC_MIN_CYCLES          96u                  /* back-to-back conversions (divider 0) */
+#define WEFT_ADC_MIN_DIV_CYCLES      97u                  /* shortest divider period that works */
+#define WEFT_ADC_MAX_DIV_REG         0xFFFFFFu            /* INT 0xFFFF, FRAC 0xFF */
+#define WEFT_ADC_TIMER_MAX_PERIOD_US (UINT32_MAX / 1000u) /* period_ns must fit in 32 bit */
+#define WEFT_ADC_TICKS_PER_CYCLE     256u
+#define WEFT_ADC_TICKS_PER_US        (WEFT_ADC_CLOCK_HZ / 1000000u * WEFT_ADC_TICKS_PER_CYCLE) /* 12288 */
+#define WEFT_ADC_MAX_RATE            (WEFT_ADC_CLOCK_HZ / WEFT_ADC_MIN_CYCLES) /* conversions per second */
 
 typedef struct {
     bool valid;            /* false if the rate is too high for the ADC */
@@ -47,58 +45,73 @@ typedef struct {
     uint32_t div_reg;      /* ADC divider register value (DMA mode) */
     uint32_t period_us;    /* per-channel period in µs (timer mode) */
     uint32_t period_ns;    /* actual per-channel sampling period, rounded to ns */
-    uint64_t period_ticks; /* actual per-channel sampling period in WEFT_ADC_TICKS_PER_US units */
+    uint64_t period_ticks; /* actual per-channel sampling period, in 1/256 ADC cycles */
+    uint32_t column_ticks; /* ticks from one channel's conversion to the next within a row */
 } WeftAdcTiming;
 
-/**
- * Compute the acquisition parameters for a requested per-channel period.
- */
+/** Shortest per-channel sampling period with @p nchan channels, in ticks (1/256 ADC cycle). */
+static inline uint64_t weft_adc_min_period_ticks(unsigned nchan)
+{
+    return (uint64_t)WEFT_ADC_MIN_CYCLES * WEFT_ADC_TICKS_PER_CYCLE * nchan;
+}
+
+/** Acquisition parameters for a requested per-channel period. */
 static inline WeftAdcTiming weft_adc_timing_for(uint32_t requested_period_ns, unsigned nchan)
 {
-    WeftAdcTiming t = {false, false, 0, 0, 0, 0};
+    WeftAdcTiming t = {false, false, 0, 0, 0, 0, 0};
     if (nchan == 0 || requested_period_ns == 0)
         return t;
+
+    /* per conversion, i.e. the shortest period of a single channel */
+    const uint64_t min_ticks = weft_adc_min_period_ticks(1);
+    const uint64_t min_div_ticks = WEFT_ADC_MIN_DIV_CYCLES * WEFT_ADC_TICKS_PER_CYCLE;
 
     /* conversion period in ticks: requested_period_ns / nchan, rounded */
     const uint64_t num = (uint64_t)WEFT_ADC_TICKS_PER_US * requested_period_ns;
     const uint64_t den = 1000ull * nchan;
     uint64_t conv_ticks = (num + den / 2) / den;
-    if (conv_ticks < WEFT_ADC_MIN_CYCLES * 256u)
+    if (conv_ticks < min_ticks)
         return t; /* faster than the ADC can convert */
 
-    if (conv_ticks < WEFT_ADC_MIN_DIV_CYCLES * 256u) {
-        /* the divider cannot produce this period, take the nearest one that works */
-        const uint64_t mid = (WEFT_ADC_MIN_CYCLES + WEFT_ADC_MIN_DIV_CYCLES) * 128u;
-        conv_ticks = conv_ticks < mid ? WEFT_ADC_MIN_CYCLES * 256u : WEFT_ADC_MIN_DIV_CYCLES * 256u;
-    }
+    /* snap to the nearer of 96 (divider 0) and 97 cycles */
+    if (conv_ticks < min_div_ticks)
+        conv_ticks = conv_ticks - min_ticks < WEFT_ADC_TICKS_PER_CYCLE / 2 ? min_ticks : min_div_ticks;
 
-    if (conv_ticks - 256u <= WEFT_ADC_MAX_DIV_REG) {
+    /* the divider register holds the period minus one cycle */
+    const uint64_t div = conv_ticks - WEFT_ADC_TICKS_PER_CYCLE;
+    if (div <= WEFT_ADC_MAX_DIV_REG) {
         t.use_dma = true;
-        t.div_reg = conv_ticks == WEFT_ADC_MIN_CYCLES * 256u ? 0 : (uint32_t)(conv_ticks - 256u);
+        t.div_reg = conv_ticks == min_ticks ? 0 : (uint32_t)div;
         t.period_ticks = conv_ticks * nchan;
+        /* round robin spreads the conversions evenly over the period */
+        t.column_ticks = (uint32_t)conv_ticks;
     } else {
         uint64_t period_us = ((uint64_t)requested_period_ns + 500u) / 1000u;
-        if (period_us < WEFT_ADC_TIMER_MIN_PERIOD_US)
-            period_us = WEFT_ADC_TIMER_MIN_PERIOD_US;
         if (period_us > WEFT_ADC_TIMER_MAX_PERIOD_US)
             period_us = WEFT_ADC_TIMER_MAX_PERIOD_US;
         t.period_us = (uint32_t)period_us;
         t.period_ticks = period_us * WEFT_ADC_TICKS_PER_US;
+        /* the timer starts back-to-back conversions, one per channel */
+        t.column_ticks = (uint32_t)min_ticks;
     }
     t.period_ns = (uint32_t)((t.period_ticks * 1000u + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US);
     t.valid = true;
     return t;
 }
 
-/**
- * Time of sample row @p row relative to row 0, in µs (rounded).
- *
- * Unlike multiplying with the rounded period_ns, this does not accumulate any error,
- * no matter how many rows have been sampled.
- */
-static inline uint64_t weft_adc_row_offset_us(const WeftAdcTiming *t, uint64_t row)
+/** Ticks (1/256 ADC cycle) to µs, rounded. */
+static inline uint64_t weft_adc_ticks_to_us(uint64_t ticks)
 {
-    return (row * t->period_ticks + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US;
+    return (ticks + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US;
+}
+
+/**
+ * Time of row @p row relative to row 0, in µs (rounded). Unlike row * period_ns, the rounding
+ * error does not grow with the row count.
+ */
+static inline uint64_t weft_adc_row_offset_us(uint64_t period_ticks, uint64_t row)
+{
+    return weft_adc_ticks_to_us(row * period_ticks);
 }
 
 #ifdef __cplusplus

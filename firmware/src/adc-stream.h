@@ -15,6 +15,14 @@
 
 #include "weft-protocol.h"
 
+/**
+ * Samples per second over all streamed channels that USB full speed carries without loss
+ * (a Pico 2 streamed up to 357 kS/s losslessly). The ADC itself does 500 kS/s.
+ * Assumes the default block size. Every block carries a header, so streams with very small
+ * blocks can lose blocks close to this rate.
+ */
+#define WEFT_ADC_STREAM_USB_MAX_RATE 350000u
+
 void weft_adc_stream_init(void);
 
 /** True if GPIO @p pin is wired to an ADC channel (all but the temperature sensor are). */
@@ -26,11 +34,19 @@ static inline bool weft_adc_pin_has_channel(uint pin)
 /** Mask of the ADC channels on host-configurable pins, the others are internal (temperature sensor, VSYS). */
 uint16_t weft_adc_ext_channel_mask(void);
 
+/** Highest ADC stream rate in samples per second over all channels, as reported in IDENT. */
+uint32_t weft_adc_stream_max_rate(void);
+
 /**
  * Configure the continuous acquisition and switch the channels' pins to analog input.
  * Rejected while running. block_samples == 0 selects a block of about 10 ms of data.
+ * On success, @p config holds the timing for the ADC_CONFIG reply.
  */
-WeftError weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples);
+WeftError weft_adc_stream_configure(
+    uint16_t channel_mask,
+    uint32_t period_ns,
+    uint16_t block_samples,
+    WeftMsgAdcConfig *config);
 
 /**
  * Start the configured acquisition. Fails with WEFT_ERROR_NOT_SUPPORTED if nothing is configured,

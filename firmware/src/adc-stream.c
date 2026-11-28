@@ -218,15 +218,24 @@ weft_adc_stream_uses_pin(uint pin)
     return (g_mask & (1u << (pin - ADC_BASE_PIN))) != 0;
 }
 
+uint32_t
+weft_adc_stream_max_rate(void)
+{
+    return WEFT_ADC_MAX_RATE < WEFT_ADC_STREAM_USB_MAX_RATE ? WEFT_ADC_MAX_RATE : WEFT_ADC_STREAM_USB_MAX_RATE;
+}
+
 WeftError
-weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples)
+weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples, WeftMsgAdcConfig *config)
 {
     if (g_running)
         return WEFT_ERROR_BUSY;
     if (channel_mask == 0 || (channel_mask & ~weft_adc_ext_channel_mask()) != 0)
         return WEFT_ERROR_PIN_NOT_ADC;
 
+    /* rounded down, so a rate of exactly weft_adc_stream_max_rate() passes (see WeftMsgSetAdc) */
     const uint nchan = (uint)__builtin_popcount(channel_mask);
+    if (period_ns < (uint64_t)nchan * 1000000000u / weft_adc_stream_max_rate())
+        return WEFT_ERROR_BAD_RATE;
     const WeftAdcTiming timing = weft_adc_timing_for(period_ns, nchan);
     if (!timing.valid)
         return WEFT_ERROR_BAD_RATE;
@@ -259,6 +268,13 @@ weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t bl
     g_rows_per_block = (uint16_t)rows;
     g_block_samples = (uint16_t)(rows * nchan);
     g_configured = true;
+
+    *config = (WeftMsgAdcConfig){
+        .period_ticks = timing.period_ticks,
+        .ticks_per_us = WEFT_ADC_TICKS_PER_US,
+        .column_ticks = timing.column_ticks,
+        .period_ns = timing.period_ns,
+    };
     return WEFT_ERROR_NONE;
 }
 
@@ -352,7 +368,7 @@ weft_adc_stream_take_block(uint8_t *payload)
         .channel_mask = g_mask,
         .sample_count = g_block_samples,
         .period_ns = g_timing.period_ns,
-        .t_first_us = g_t0_us + weft_adc_row_offset_us(&g_timing, row0),
+        .t_first_us = g_t0_us + weft_adc_row_offset_us(g_timing.period_ticks, row0),
         .dropped_blocks = dropped,
         ._pad = 0,
     };
@@ -362,7 +378,7 @@ weft_adc_stream_take_block(uint8_t *payload)
     const uint8_t *last_row = data + data_len - g_nchan * sizeof(uint16_t);
     for (uint c = 0; c < g_nchan; c++)
         memcpy(&g_last_value[g_channels[c]], last_row + c * sizeof(uint16_t), sizeof(uint16_t));
-    g_last_value_t = g_t0_us + weft_adc_row_offset_us(&g_timing, row0 + g_rows_per_block - 1);
+    g_last_value_t = g_t0_us + weft_adc_row_offset_us(g_timing.period_ticks, row0 + g_rows_per_block - 1);
 
     return (uint16_t)(sizeof(hdr) + data_len);
 }
