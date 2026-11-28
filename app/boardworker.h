@@ -32,8 +32,6 @@ struct LoopbackParams {
 
 struct LoopbackReport {
     int done{0};
-    int total{0};
-    int captured{0};
     QString summary{};
     bool finished{false};
 };

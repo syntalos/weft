@@ -163,7 +163,7 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
-    // return the board to its safe state and close the port before the worker goes away
+    // reset the board and close the port before the worker goes away
     QMetaObject::invokeMethod(
         m_worker,
         [worker = m_worker] {
@@ -190,6 +190,7 @@ QWidget *MainWindow::createPinsPage()
     layout->addLayout(pulseRow);
 
     m_pinTable = new PinTable;
+    m_pinTable->setPulseLength(static_cast<uint32_t>(pulseSpin->value()));
     layout->addWidget(m_pinTable);
 
     connect(pulseSpin, &QSpinBox::valueChanged, this, [this](int us) {
@@ -307,11 +308,12 @@ QWidget *MainWindow::createLoopbackPage()
         s->setSuffix(suffix);
         return s;
     };
-    m_lbOutPin = spin(0, 47, 2);
-    m_lbInPin = spin(0, 47, 3);
-    m_lbCount = spin(1, 10000, 50);
-    m_lbInterval = spin(1, 10000, 20, tr(" ms"));
-    m_lbPulse = spin(1, 1000000, 1000, tr(" µs"));
+    const LoopbackParams defaults;
+    m_lbOutPin = spin(0, 47, defaults.outPin);
+    m_lbInPin = spin(0, 47, defaults.inPin);
+    m_lbCount = spin(1, 10000, defaults.count);
+    m_lbInterval = spin(1, 10000, defaults.intervalMs, tr(" ms"));
+    m_lbPulse = spin(1, 1000000, static_cast<int>(defaults.pulseUs), tr(" µs"));
 
     auto *form = new QFormLayout;
     form->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
@@ -472,10 +474,12 @@ void MainWindow::updateActions()
     m_refreshAction->setEnabled(!connected && !m_busy);
     m_connectAction->setEnabled(!m_busy);
     m_connectAction->setText(connected ? tr("Disconnect") : tr("Connect"));
-    m_connectAction->setIcon(QIcon::fromTheme(connected ? "network-disconnect" : "network-connect"));
+    m_connectAction->setIcon(
+        QIcon::fromTheme(connected ? QStringLiteral("network-disconnect") : QStringLiteral("network-connect")));
     m_streamAction->setEnabled(idle && (m_streaming || m_adcRateValid));
     m_streamAction->setText(m_streaming ? tr("Stop streaming") : tr("Start streaming"));
-    m_streamAction->setIcon(QIcon::fromTheme(m_streaming ? "media-playback-stop" : "media-playback-start"));
+    m_streamAction->setIcon(
+        QIcon::fromTheme(m_streaming ? QStringLiteral("media-playback-stop") : QStringLiteral("media-playback-start")));
     m_rateSpin->setEnabled(!m_streaming);
     m_bootselAction->setEnabled(idle);
     m_pinTable->setEnabled(connected && !m_busy);
@@ -636,7 +640,7 @@ void MainWindow::showAnalogData(const AnalogChunk &chunk)
 {
     m_scope->append(chunk);
 
-    // the pin table only needs a glance at the values
+    // update the pin table only a few times per second
     if (m_pinValueClock.elapsed() < PIN_VALUE_INTERVAL_MS)
         return;
     m_pinValueClock.restart();

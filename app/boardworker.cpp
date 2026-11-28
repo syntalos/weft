@@ -512,11 +512,7 @@ void BoardWorker::finishLoopbackPulse()
 LoopbackReport BoardWorker::loopbackReport(bool finished) const
 {
     const auto &lb = *m_loopback;
-    LoopbackReport report;
-    report.done = lb.index;
-    report.total = lb.params.count;
-    report.captured = lb.captured;
-    report.finished = finished;
+    LoopbackReport report{.done = lb.index, .finished = finished};
     report.summary = tr("Command → ACK round trip: %1\n"
                         "Input edge after the scheduled output time: %2\n"
                         "Pulse width error (measured − requested): %3\n"

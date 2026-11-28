@@ -101,5 +101,5 @@ private:
 
     std::optional<weft::BoardInfo> m_board;
     QList<Row> m_rows;
-    uint32_t m_pulseUs{10000};
+    uint32_t m_pulseUs{0};
 };
