@@ -13,6 +13,24 @@
 
 #include "weft-private.h"
 #include "weft-adc.h"
+#include "weft-pwm.h"
+
+namespace
+{
+
+/// fill @p config with the PWM_CONFIG reply for @p freqHz (0 for the default) like the firmware, false if out of range
+bool pwmConfigFor(uint32_t sysClockHz, uint32_t freqHz, WeftMsgPwmConfig &config)
+{
+    const auto t = weft_pwm_timing_for(sysClockHz, freqHz != 0 ? freqHz : WEFT_PWM_DEFAULT_FREQ_HZ);
+    if (!t.valid)
+        return false;
+    config.ticks_per_s = uint64_t{sysClockHz} * 16u;
+    config.period_ticks = uint32_t{t.div16} * (t.wrap + 1u);
+    config.duty_steps = t.wrap + 1u;
+    return true;
+}
+
+} // namespace
 
 FakeClock::FakeClock()
 {
@@ -50,6 +68,8 @@ FakeBoard::FakeBoard(FakeClock &clock)
     ident.sys_clock_hz = 150000000;
     ident.reserved_pin_mask = (1ull << 23) | (1ull << 24) | (1ull << 29);
     ident.adc_max_rate = 350000;
+    ident.pwm_min_freq_hz = weft_pwm_min_freq_hz(ident.sys_clock_hz);
+    ident.pwm_max_freq_hz = weft_pwm_max_freq_hz(ident.sys_clock_hz);
 }
 
 void FakeBoard::receive(std::span<const std::byte> data)
@@ -252,18 +272,24 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
             return;
         const bool hasAdc = m.pin >= ident.adc_base_pin
                             && ((ident.adc_ext_channel_mask >> (m.pin - ident.adc_base_pin)) & 1u);
+        WeftMsgPwmConfig pwm{};
         if (m.pin >= ident.gpio_count || rejectPins.contains(m.pin) || ((ident.reserved_pin_mask >> m.pin) & 1u))
             nack(seq, type, WEFT_ERROR_BAD_PIN);
         else if (m.mode > WEFT_PIN_MODE_LAST)
             nack(seq, type, WEFT_ERROR_BAD_MODE);
         else if (m.mode == WEFT_PIN_AIN && !hasAdc)
             nack(seq, type, WEFT_ERROR_PIN_NOT_ADC);
+        else if (m.mode == WEFT_PIN_PWM && !pwmConfigFor(ident.sys_clock_hz, m.param, pwm))
+            nack(seq, type, WEFT_ERROR_BAD_VALUE);
         else {
             m_modes[m.pin] = m.mode;
             m_pulses.erase(m.pin);
             if (m.mode == WEFT_PIN_DOUT)
                 levels[m.pin] = false; // outputs start low
-            ack(seq, type);
+            if (m.mode == WEFT_PIN_PWM)
+                emit(WEFT_MSG_PWM_CONFIG, seq, &pwm, sizeof(pwm));
+            else
+                ack(seq, type);
         }
         return;
     }
@@ -330,7 +356,13 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
         if (!take(seq, type, payload, len, m))
             return;
         uint8_t err = checkOutput(m.pin, WEFT_PIN_PWM);
-        reply(seq, type, err);
+        WeftMsgPwmConfig pwm{};
+        if (err == WEFT_ERROR_NONE && m.freq_hz != 0 && !pwmConfigFor(ident.sys_clock_hz, m.freq_hz, pwm))
+            err = WEFT_ERROR_BAD_VALUE;
+        if (err == WEFT_ERROR_NONE && m.freq_hz != 0)
+            emit(WEFT_MSG_PWM_CONFIG, seq, &pwm, sizeof(pwm));
+        else
+            reply(seq, type, err);
         return;
     }
 

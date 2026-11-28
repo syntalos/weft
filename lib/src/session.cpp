@@ -207,6 +207,8 @@ BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
     info.adcChannelCount = r.adc_channel_count;
     info.adcExtChannelMask = r.adc_ext_channel_mask;
     info.adcMaxRate = r.adc_max_rate;
+    info.pwmMinFreqHz = r.pwm_min_freq_hz;
+    info.pwmMaxFreqHz = r.pwm_max_freq_hz;
     return info;
 }
 
@@ -215,6 +217,16 @@ std::string rejectionReason(uint8_t code)
     if (code > WEFT_ERROR_LAST)
         return std::format("error {}", code);
     return std::string(toString(static_cast<DeviceError>(code)));
+}
+
+/// requests that the board answers with PWM_CONFIG
+bool repliesWithPwmTiming(const Command &command)
+{
+    if (const auto *c = std::get_if<CmdSetPinMode>(&command))
+        return c->mode == PinMode::Pwm;
+    if (const auto *c = std::get_if<CmdWritePwm>(&command))
+        return c->freqHz != 0;
+    return false;
 }
 
 /// ADC configuration the board accepted
@@ -581,6 +593,27 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
                     .columnTicks = m.column_ticks,
                     .periodNs = m.period_ns,
                 });
+        return;
+    }
+
+    case WEFT_MSG_PWM_CONFIG: {
+        WeftMsgPwmConfig m;
+        if (!readPayload(payload, len, m) || m.ticks_per_s == 0 || m.period_ticks == 0 || m.duty_steps == 0)
+            break;
+        // answers SET_PIN_MODE for a PWM output, or WRITE_PWM with freqHz
+        const auto &req = pending[seq];
+        if (!req.active || !repliesWithPwmTiming(req.command)) {
+            stats.unmatchedReplies++;
+            return;
+        }
+        finish(
+            seq,
+            handler,
+            PwmTiming{
+                .ticksPerS = m.ticks_per_s,
+                .periodTicks = m.period_ticks,
+                .dutySteps = m.duty_steps,
+            });
         return;
     }
 

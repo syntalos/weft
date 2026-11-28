@@ -21,6 +21,7 @@ namespace weft
 static_assert(PROTOCOL_VERSION_MAJOR == WEFT_PROTO_VERSION_MAJOR);
 static_assert(PROTOCOL_VERSION_MINOR == WEFT_PROTO_VERSION_MINOR);
 static_assert(USB_VID == WEFT_USB_VID && USB_PID == WEFT_USB_PID);
+static_assert(DEFAULT_PWM_FREQ_HZ == WEFT_PWM_DEFAULT_FREQ_HZ);
 
 template<typename E>
 constexpr unsigned wire(E value)
@@ -124,12 +125,24 @@ uint64_t AdcTiming::sampleOffsetUs(uint64_t row, unsigned column) const
     return (ticks + ticksPerUs / 2) / ticksPerUs;
 }
 
+double PwmTiming::frequencyHz() const
+{
+    if (periodTicks == 0)
+        return 0;
+    return static_cast<double>(ticksPerS) / periodTicks;
+}
+
 double maxAdcRateHz(const BoardInfo &board, uint16_t channelMask)
 {
     const auto nchan = std::popcount(channelMask);
     if (nchan == 0)
         return 0;
     return static_cast<double>(board.adcMaxRate) / nchan;
+}
+
+PwmFrequencyRange pwmFrequencyRange(const BoardInfo &board)
+{
+    return PwmFrequencyRange{.minHz = board.pwmMinFreqHz, .maxHz = board.pwmMaxFreqHz};
 }
 
 bool isWeftPortDescription(std::string_view description)

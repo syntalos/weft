@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <weft/weft.h>
@@ -155,6 +156,8 @@ weft::BoardInfo pico2Info()
     info.reservedPinMask = (1ull << 23) | (1ull << 24) | (1ull << 29);
     info.sysClockHz = 150'000'000;
     info.adcMaxRate = 350'000;
+    info.pwmMinFreqHz = 9;
+    info.pwmMaxFreqHz = 75'000'000;
     return info;
 }
 
@@ -167,4 +170,22 @@ TEST_CASE("ADC rate limit")
     CHECK(weft::maxAdcRateHz(info, 0x1) == 350000.0);
     CHECK(weft::maxAdcRateHz(info, 0x5) == 175000.0);
     CHECK(weft::maxAdcRateHz(info, 0) == 0.0);
+}
+
+TEST_CASE("PWM frequency range")
+{
+    auto info = pico2Info();
+    const auto range = weft::pwmFrequencyRange(info);
+    CHECK(range.minHz == 9);
+    CHECK(range.maxHz == 75'000'000);
+    CHECK(range.contains(weft::DEFAULT_PWM_FREQ_HZ));
+}
+
+TEST_CASE("PWM timing in the board's ticks")
+{
+    // 1 kHz at 150 MHz: divider 37/16, 64865 counts
+    const weft::PwmTiming timing{.ticksPerS = 2'400'000'000, .periodTicks = 37 * 64865, .dutySteps = 64865};
+    CHECK(timing.frequencyHz() == Catch::Approx(2.4e9 / (37.0 * 64865)));
+    CHECK(timing.frequencyHz() == Catch::Approx(1000.0).epsilon(1e-5));
+    CHECK(weft::PwmTiming{}.frequencyHz() == 0.0);
 }

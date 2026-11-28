@@ -35,6 +35,9 @@ inline constexpr std::string_view USB_PRODUCT = "Syntalos Weft";
 /// ADC readings are 12 bit, from 0 to ADC_FULL_SCALE - 1.
 inline constexpr unsigned ADC_FULL_SCALE = 4096;
 
+/// PWM frequency of pins whose frequency is not given.
+inline constexpr uint32_t DEFAULT_PWM_FREQ_HZ = 1000;
+
 /**
  * Reason the board gave for rejecting a request (NACK).
  */
@@ -148,6 +151,9 @@ struct BoardInfo {
     /// ADC samples per second the board can stream without loss, summed over the streamed channels, see maxAdcRateHz().
     uint32_t adcMaxRate{0};
 
+    uint32_t pwmMinFreqHz{0}; ///< lowest PWM frequency the board can generate, see pwmFrequencyRange()
+    uint32_t pwmMaxFreqHz{0}; ///< highest PWM frequency the board can generate
+
     /** The unique ID as upper-case hex string, which is also the USB serial number. */
     std::string serialNumber() const;
 
@@ -193,6 +199,41 @@ struct AdcTiming {
  * BoardInfo::adcMaxRate divided by the number of channels. 0 if @p channelMask is empty.
  */
 double maxAdcRateHz(const BoardInfo &board, uint16_t channelMask);
+
+/**
+ * PWM timing the board uses for a requested frequency, sent in answer to CmdSetPinMode for a
+ * PWM output and to CmdWritePwm with a frequency.
+ *
+ * The period is periodTicks / ticksPerS seconds, in a unit the board chooses so that it is
+ * exact. High frequencies get rounded to whole ticks, and leave fewer duty steps.
+ */
+struct PwmTiming {
+    uint64_t ticksPerS{0};
+    uint32_t periodTicks{0}; ///< exact PWM period
+    /// The output is high for duty × dutySteps / 65535 (rounded down) of the dutySteps steps of a period.
+    uint32_t dutySteps{0};
+
+    /** The frequency the board generates. */
+    double frequencyHz() const;
+};
+
+/**
+ * Range of PWM frequencies a board can generate, in Hz. Frequencies within the range are rounded
+ * to what the board can generate, and the duty resolution drops at high frequencies (see
+ * PwmTiming::dutySteps).
+ */
+struct PwmFrequencyRange {
+    uint32_t minHz{0};
+    uint32_t maxHz{0};
+
+    bool contains(uint32_t freqHz) const
+    {
+        return freqHz >= minHz && freqHz <= maxHz;
+    }
+};
+
+/** PWM frequencies the board can generate, as it reported them. */
+PwmFrequencyRange pwmFrequencyRange(const BoardInfo &board);
 
 /**
  * True if a serial port's USB product description belongs to a Weft board.

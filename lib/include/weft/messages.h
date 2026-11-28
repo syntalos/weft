@@ -44,6 +44,7 @@ struct CmdRebootBootsel {};
 /**
  * Configure a pin. Pending pulses and scheduled actions on it are cancelled.
  * Pins sampled by the running ADC stream can not be reconfigured.
+ * Answered with the PwmTiming the board picked for a PWM output, with Ack otherwise.
  */
 struct CmdSetPinMode {
     uint8_t pin{0};
@@ -51,7 +52,7 @@ struct CmdSetPinMode {
     Edges edges{Edges::Both};  ///< inputs: edges to report
     bool reportInitial{false}; ///< inputs: report the level right after configuration
     uint32_t debounceUs{0};    ///< inputs: ignore edges this long after a reported one
-    uint32_t pwmFreqHz{0};     ///< PWM: frequency, 0 = 1 kHz
+    uint32_t pwmFreqHz{0};     ///< PWM: frequency, 0 = DEFAULT_PWM_FREQ_HZ, see pwmFrequencyRange()
 };
 
 /**
@@ -74,9 +75,13 @@ struct CmdWriteDigital {
     uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
 };
 
+/**
+ * Set the duty of a PWM output. Answered with the PwmTiming the board picked if a
+ * frequency is given, with Ack otherwise.
+ */
 struct CmdWritePwm {
     uint8_t pin{0};
-    uint16_t duty{0};     ///< 0..65535
+    uint16_t duty{0};     ///< 0..65535, 65535 is always on
     uint32_t freqHz{0};   ///< new frequency for the pin's PWM slice, 0 = keep
     uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
 };
@@ -161,7 +166,7 @@ struct DigitalValue {
     uint64_t tDevUs{0};
 };
 
-using ReplyValue = std::variant<Ack, BoardInfo, AnalogValue, DigitalValue, AdcTiming>;
+using ReplyValue = std::variant<Ack, BoardInfo, AnalogValue, DigitalValue, AdcTiming, PwmTiming>;
 
 /**
  * The outcome of a request: its reply, or the reason it failed (e.g. a NACK or a timeout).

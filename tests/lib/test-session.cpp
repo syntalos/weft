@@ -104,6 +104,7 @@ TEST_CASE_METHOD(Fixture, "Pin modes are encoded as the firmware expects")
     CHECK(pwm.mode == WEFT_PIN_PWM);
     CHECK(pwm.flags == 0);
     CHECK(pwm.param == 20000);
+    CHECK(handler.replies.at(1).result.has_value());
 }
 
 TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason and name the pin")
@@ -652,6 +653,54 @@ TEST_CASE_METHOD(Fixture, "SET_ADC is answered with the board's timing")
         deliver();
         CHECK(handler.replies.empty());
         CHECK(session.stats().malformedMessages == 1);
+        CHECK(session.requestsInFlight() == 1);
+    }
+}
+
+TEST_CASE_METHOD(Fixture, "PWM frequency changes are answered with the board's timing")
+{
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::Pwm}));
+    REQUIRE(session.send(weft::CmdWritePwm{.pin = 12, .duty = 100, .freqHz = 100'000}));
+    REQUIRE(session.send(weft::CmdWritePwm{.pin = 12, .duty = 200}));
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 13, .mode = weft::PinMode::DigitalOut, .pwmFreqHz = 5000}));
+    roundTrip();
+    REQUIRE(handler.replies.size() == 4);
+
+    // the default 1 kHz: divider 37/16 and 64865 counts at 150 MHz
+    const auto *initial = std::get_if<weft::PwmTiming>(&*handler.replies[0].result);
+    REQUIRE(initial != nullptr);
+    CHECK(initial->ticksPerS == 2'400'000'000);
+    CHECK(initial->periodTicks == 37u * 64865u);
+    CHECK(initial->dutySteps == 64865);
+
+    const auto *changed = std::get_if<weft::PwmTiming>(&*handler.replies[1].result);
+    REQUIRE(changed != nullptr);
+    CHECK(changed->frequencyHz() == 100'000.0);
+    CHECK(changed->dutySteps == 1500);
+
+    // no new frequency, and no PWM output
+    CHECK(std::holds_alternative<weft::Ack>(*handler.replies[2].result));
+    CHECK(std::holds_alternative<weft::Ack>(*handler.replies[3].result));
+
+    SECTION("the board rejects frequencies it can not generate")
+    {
+        REQUIRE(session.send(weft::CmdWritePwm{.pin = 12, .duty = 1, .freqHz = 75'000'001}));
+        roundTrip();
+        REQUIRE_FALSE(lastReply().result.has_value());
+        CHECK(lastReply().result.error().deviceError == weft::DeviceError::BadValue);
+    }
+
+    SECTION("a timing for a request that changes no frequency is not taken")
+    {
+        board.silent = true;
+        const auto id = session.send(weft::CmdWritePwm{.pin = 12, .duty = 1});
+        REQUIRE(id.has_value());
+        transmit(session, board);
+        const WeftMsgPwmConfig config{.ticks_per_s = 2'400'000'000, .period_ticks = 24000, .duty_steps = 1500};
+        board.emit(WEFT_MSG_PWM_CONFIG, static_cast<uint8_t>(*id), &config, sizeof(config));
+        deliver();
+        CHECK(handler.replies.size() == 4);
+        CHECK(session.stats().unmatchedReplies == 1);
         CHECK(session.requestsInFlight() == 1);
     }
 }
