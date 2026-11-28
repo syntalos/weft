@@ -49,8 +49,8 @@ static uint16_t g_rows_per_block;
 static volatile bool g_running;
 static uint16_t g_buf[2][WEFT_ADC_MAX_BLOCK_SAMPLES];
 static volatile bool g_ready[2];         /* buffer holds a complete, untaken block */
-static volatile uint32_t g_block_idx[2]; /* index of the block in each buffer */
-static volatile uint32_t g_next_block_idx = 0;
+static volatile uint64_t g_block_idx[2]; /* index of the block in each buffer */
+static volatile uint64_t g_next_block_idx;
 static volatile uint16_t g_dropped; /* blocks dropped since the last one taken */
 static uint64_t g_t0_us;            /* device time of row 0 */
 
@@ -70,7 +70,8 @@ wf_block_complete(uint i)
     const uint other = i ^ 1u;
     if (g_ready[other]) {
         g_ready[other] = false;
-        g_dropped++;
+        if (g_dropped < UINT16_MAX)
+            g_dropped++;
     }
     g_block_idx[i] = g_next_block_idx++;
     __dmb();
@@ -345,7 +346,7 @@ weft_adc_stream_take_block(uint8_t *payload)
     if (!g_ready[i])
         return 0;
 
-    const uint32_t block_idx = g_block_idx[i];
+    const uint64_t block_idx = g_block_idx[i];
     __dmb();
     const size_t data_len = (size_t)g_block_samples * sizeof(uint16_t);
     uint8_t *data = payload + sizeof(WeftMsgAdcBlockHdr);
@@ -364,7 +365,7 @@ weft_adc_stream_take_block(uint8_t *payload)
     if (!intact)
         return 0;
 
-    const uint64_t row0 = (uint64_t)block_idx * g_rows_per_block;
+    const uint64_t row0 = block_idx * g_rows_per_block;
     const WeftMsgAdcBlockHdr hdr = {
         .channel_mask = g_mask,
         .sample_count = g_block_samples,

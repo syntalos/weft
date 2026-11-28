@@ -378,7 +378,7 @@ typedef struct WEFT_PACKED {
     uint16_t sample_count;
     uint32_t period_ns;      /* actual per-channel sampling period, rounded to whole ns */
     uint64_t t_first_us;     /* device time of the first sample row */
-    uint16_t dropped_blocks; /* blocks lost since the previous transmitted block */
+    uint16_t dropped_blocks; /* blocks lost since the previous transmitted block, saturates at 65535 */
     uint16_t _pad;
 } WeftMsgAdcBlockHdr;
 
