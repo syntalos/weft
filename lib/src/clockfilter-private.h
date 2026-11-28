@@ -19,32 +19,38 @@ namespace weft::detail
 ClockSample clockSampleOf(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, int64_t tTxDevUs);
 
 /**
- * NTP-style filter for ping/pong exchanges.
+ * NTP-style filter for ping exchanges, with a fit of the device clock.
  *
- * Every exchange yields the host send time t1, the host receive time t4 and the device
- * receive/transmit times. The round-trip time (minus the device turnaround) tells how
- * congested the USB link was; exchanges that took much longer than the best ones seen
- * recently are rejected, since their midpoint estimate is biased by asymmetric delays.
- *
- * The median offset of the accepted exchanges is a robust estimate of the device clock
- * relative to the host clock. Host times are opaque, they only have to come from the
- * same clock.
+ * Exchanges with a round trip much longer than the best recent ones are rejected, as
+ * asymmetric USB delays bias their midpoint. A line (offset and drift) is fitted to the
+ * accepted exchanges of the window, ignoring outliers, and evaluated at the query time.
+ * The drift is only fitted once the window spans DRIFT_MIN_SPAN_US (2 s), before that the fit
+ * is a constant offset.
  */
 class ClockFilter
 {
 public:
-    explicit ClockFilter(size_t windowSize = 64);
+    explicit ClockFilter(size_t windowSize = 256);
 
     void reset();
 
-    /** Evaluate one exchange; false if it was rejected (congested or impossible round trip). */
+    /** Add @p sample to the window and refit. Returns false if it was rejected (congested or impossible round trip). */
     bool add(const ClockSample &sample);
 
-    /** True once enough exchanges were accepted for offsetUs() to be meaningful. */
+    /** True once SEED_SAMPLES exchanges were accepted, the conversions are only valid from then on. */
     bool hasEstimate() const;
 
-    /** Median offset (device time minus host time) of the accepted window. */
-    int64_t offsetUs() const;
+    /** Device time minus host time, at host time @p hostUs. */
+    int64_t offsetAt(int64_t hostUs) const;
+
+    int64_t deviceToHostUs(int64_t devUs) const;
+    int64_t hostToDeviceUs(int64_t hostUs) const;
+
+    /** How much faster the device clock runs than the host clock. */
+    double driftPpm() const;
+
+    /** Scatter of the accepted exchanges around the fit (MAD, scaled to a standard deviation). */
+    double jitterUs() const;
 
     /** Best recent round trip, the reference for rejecting exchanges. -1 before the first exchange. */
     int64_t minRttUs() const;
@@ -53,11 +59,20 @@ public:
     size_t rejectedCount() const;
 
 private:
+    void fit();
+
     size_t m_window;
-    std::vector<int64_t> m_offsets;
-    std::vector<int64_t> m_scratch;
-    int64_t m_median{0};
+    std::vector<ClockSample> m_samples;
     size_t m_next{0};
+    std::vector<double> m_scratch;
+
+    // the fit: offset = m_refOffsetUs + m_fitUs + m_driftPpm * (host - m_refHostUs) / 1e6
+    int64_t m_refHostUs{0};
+    int64_t m_refOffsetUs{0};
+    double m_fitUs{0};
+    double m_driftPpm{0};
+    double m_jitterUs{0};
+
     int64_t m_minRtt{-1};
     size_t m_accepted{0};
     size_t m_rejected{0};

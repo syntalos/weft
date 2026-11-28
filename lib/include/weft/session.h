@@ -36,8 +36,10 @@ struct SessionOptions {
     std::chrono::microseconds pingInterval{0};
     /// service() fails requests that have waited this long for their reply
     std::chrono::microseconds requestTimeout{std::chrono::seconds(1)};
-    size_t clockWindow{64};              ///< accepted ping exchanges the clock offset is estimated from
-    size_t maxPendingOutput{256 * 1024}; ///< send() fails once this many bytes wait to be written
+    /// number of accepted ping exchanges the clock estimate is fitted to (at least 8)
+    size_t clockWindow{256};
+    /// output queue limit in bytes, send() fails for a request that would exceed it
+    size_t maxPendingOutput{256 * 1024};
 };
 
 /**
@@ -72,6 +74,8 @@ struct ClockSample {
 struct ClockStatus {
     bool hasEstimate{false}; ///< enough exchanges were accepted to convert timestamps
     int64_t offsetUs{0};     ///< device time minus host time, right now
+    double driftPpm{0};      ///< how much faster the board's clock runs, 0 until the window spans a few seconds
+    double jitterUs{0};      ///< scatter of the accepted exchanges around the fitted clock
     int64_t bestRttUs{-1};   ///< the best recent round trip, -1 before the first exchange
     size_t accepted{0};
     size_t rejected{0}; ///< exchanges with a congested or impossible round trip

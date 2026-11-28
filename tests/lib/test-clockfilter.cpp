@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -70,7 +71,7 @@ TEST_CASE("The clock filter finds the offset despite jitter")
     CHECK(filter.hasEstimate());
     CHECK(accepted > 150);
     CHECK(filter.acceptedCount() == accepted);
-    CHECK(std::abs(filter.offsetUs() - link.offsetUs) <= 2);
+    CHECK(std::abs(filter.offsetAt(host) - link.offsetUs) <= 2);
 
     // a congested exchange (much longer RTT, asymmetric) is rejected
     const size_t rejectedBefore = filter.rejectedCount();
@@ -87,15 +88,51 @@ TEST_CASE("The clock filter finds the offset despite jitter")
     CHECK(filter.minRttUs() == -1);
 }
 
-TEST_CASE("The clock filter uses the median of its window")
+TEST_CASE("The clock filter ignores outliers")
 {
-    ClockFilter filter(4);
-    // offsets 10, 20, 30, 1000 with identical round trips
-    for (const int64_t offset : {10, 20, 30, 1000})
-        REQUIRE(filter.add(clockSampleOf(0, 100, 50 + offset, 50 + offset)));
-    CHECK(filter.offsetUs() == 25);
+    ClockFilter filter(32);
+    const Link link;
+    // exchanges 5 and 12 have the usual round trip, but their asymmetric delays shift the offset by 80 µs
+    for (int i = 0; i < 20; i++) {
+        const bool outlier = i == 5 || i == 12;
+        REQUIRE(filter.add(link.exchange(i * 10'000, outlier ? 20 : 100, outlier ? 180 : 100)));
+    }
+    CHECK(filter.offsetAt(200'000) == link.offsetUs);
+    CHECK(filter.jitterUs() < 1);
+}
 
-    // the window is full: 40 replaces 10
-    REQUIRE(filter.add(clockSampleOf(0, 100, 90, 90)));
-    CHECK(filter.offsetUs() == 35);
+TEST_CASE("The clock filter follows a drifting device clock")
+{
+    ClockFilter filter;
+    Link link;
+    link.driftPpm = 30;
+
+    std::mt19937 rng(11);
+    std::uniform_int_distribution<int64_t> oneWay(150, 170);
+    int64_t host = 1'000'000;
+    for (int i = 0; i < 600; i++) {
+        const int64_t delay = oneWay(rng);
+        filter.add(link.exchange(host, delay, delay));
+        host += 100'000;
+    }
+
+    // at 30 ppm, the offset moves by 765 µs over the 25.5 s window
+    CHECK(filter.driftPpm() == Catch::Approx(30).margin(0.5));
+    CHECK(std::abs(filter.offsetAt(host) - (link.deviceAt(static_cast<double>(host)) - host)) <= 2);
+
+    const int64_t dev = link.deviceAt(static_cast<double>(host));
+    CHECK(std::abs(filter.deviceToHostUs(dev) - host) <= 2);
+    CHECK(filter.deviceToHostUs(filter.hostToDeviceUs(host)) == host);
+}
+
+TEST_CASE("A short burst of exchanges does not estimate a drift")
+{
+    ClockFilter filter;
+    Link link;
+    link.driftPpm = 30;
+    for (int i = 0; i < 48; i++)
+        REQUIRE(filter.add(link.exchange(i * 2000, 100 + i % 7, 100 + (i * 3) % 7)));
+    CHECK(filter.hasEstimate());
+    CHECK(filter.driftPpm() == 0);
+    CHECK(std::abs(filter.offsetAt(48 * 2000) - link.offsetUs) <= 4);
 }

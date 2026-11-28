@@ -7,19 +7,29 @@
 #include "clockfilter-private.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace weft::detail
 {
 
 // exchanges slower than this are always considered congested
 static constexpr int64_t MAX_ACCEPTABLE_RTT_US = 5000;
-// slack allowed above the best round trip seen
+// slack allowed above the best round trip, relative and absolute (the larger one counts)
+static constexpr int64_t RTT_SLACK_REL_PERCENT = 50;
 static constexpr int64_t RTT_SLACK_ABS_US = 150;
-// the best-RTT reference is allowed to creep up by this much per exchange,
-// so a permanent change of link conditions does not reject everything forever
+// the best-RTT reference creeps up by this much per exchange, to follow lasting changes of the link
 static constexpr int64_t MIN_RTT_DECAY_US = 2;
 // the first exchanges skip the slack check to seed the estimate, hasEstimate() needs this many
 static constexpr size_t SEED_SAMPLES = 3;
+static constexpr size_t MIN_WINDOW = 8;
+// a drift fitted over a shorter time is mostly noise
+static constexpr int64_t DRIFT_MIN_SPAN_US = 2'000'000;
+// exchanges more than OUTLIER_SIGMAS (at least OUTLIER_MIN_US) off the first fit are left out of the second one
+static constexpr double OUTLIER_SIGMAS = 3.0;
+static constexpr double OUTLIER_MIN_US = 2.0;
+// scales a median absolute deviation to a standard deviation
+static constexpr double MAD_TO_SIGMA = 1.4826;
 
 ClockSample clockSampleOf(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, int64_t tTxDevUs)
 {
@@ -34,17 +44,21 @@ ClockSample clockSampleOf(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, 
 }
 
 ClockFilter::ClockFilter(size_t windowSize)
-    : m_window(windowSize < 4 ? 4 : windowSize)
+    : m_window(std::max(windowSize, MIN_WINDOW))
 {
-    m_offsets.reserve(m_window);
+    m_samples.reserve(m_window);
     m_scratch.reserve(m_window);
 }
 
 void ClockFilter::reset()
 {
-    m_offsets.clear();
-    m_median = 0;
+    m_samples.clear();
     m_next = 0;
+    m_refHostUs = 0;
+    m_refOffsetUs = 0;
+    m_fitUs = 0;
+    m_driftPpm = 0;
+    m_jitterUs = 0;
     m_minRtt = -1;
     m_accepted = 0;
     m_rejected = 0;
@@ -64,42 +78,109 @@ bool ClockFilter::add(const ClockSample &sample)
         m_minRtt = std::min(rtt, m_minRtt + MIN_RTT_DECAY_US);
 
     if (m_accepted >= SEED_SAMPLES) {
-        const int64_t limit = std::max(m_minRtt + m_minRtt / 2, m_minRtt + RTT_SLACK_ABS_US);
+        const int64_t limit = m_minRtt + std::max(m_minRtt * RTT_SLACK_REL_PERCENT / 100, RTT_SLACK_ABS_US);
         if (rtt > limit) {
             m_rejected++;
             return false;
         }
     }
 
-    if (m_offsets.size() < m_window)
-        m_offsets.push_back(sample.offsetUs);
+    if (m_samples.size() < m_window)
+        m_samples.push_back(sample);
     else
-        m_offsets[m_next] = sample.offsetUs;
+        m_samples[m_next] = sample;
     m_next = (m_next + 1) % m_window;
     m_accepted++;
 
-    // the median is read far more often (for every event) than it changes
-    m_scratch.assign(m_offsets.begin(), m_offsets.end());
-    const size_t mid = m_scratch.size() / 2;
-    std::ranges::nth_element(m_scratch, m_scratch.begin() + static_cast<std::ptrdiff_t>(mid));
-    m_median = m_scratch[mid];
-    if (m_scratch.size() % 2 == 0) {
-        const int64_t lower = *std::max_element(
-            m_scratch.begin(),
-            m_scratch.begin() + static_cast<std::ptrdiff_t>(mid));
-        m_median = (lower + m_median) / 2;
-    }
+    // the newest sample is the reference, which keeps the numbers of the fit small
+    m_refHostUs = sample.hostMidUs;
+    m_refOffsetUs = sample.offsetUs;
+    fit();
     return true;
+}
+
+void ClockFilter::fit()
+{
+    int64_t oldestUs = m_refHostUs;
+    for (const auto &s : m_samples)
+        oldestUs = std::min(oldestUs, s.hostMidUs);
+    const bool withDrift = m_refHostUs - oldestUs >= DRIFT_MIN_SPAN_US;
+
+    // x: host time in s, y: offset in µs, so the slope is in ppm
+    const auto x = [this](const ClockSample &s) {
+        return static_cast<double>(s.hostMidUs - m_refHostUs) / 1e6;
+    };
+    const auto residual = [&](const ClockSample &s) {
+        return static_cast<double>(s.offsetUs - m_refOffsetUs) - (m_fitUs + m_driftPpm * x(s));
+    };
+
+    // least squares over the samples within @p limit of the current fit
+    const auto fitLine = [&](double limit) {
+        double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (const auto &s : m_samples) {
+            if (std::abs(residual(s)) > limit)
+                continue;
+            const double xs = x(s);
+            const double ys = static_cast<double>(s.offsetUs - m_refOffsetUs);
+            n += 1;
+            sx += xs;
+            sy += ys;
+            sxx += xs * xs;
+            sxy += xs * ys;
+        }
+        const double denominator = n * sxx - sx * sx;
+        const double slope = withDrift && denominator > 0 ? (n * sxy - sx * sy) / denominator : 0;
+        m_fitUs = (sy - slope * sx) / n;
+        m_driftPpm = slope;
+    };
+
+    const auto spread = [&] {
+        m_scratch.clear();
+        for (const auto &s : m_samples)
+            m_scratch.push_back(std::abs(residual(s)));
+        const auto mid = m_scratch.begin() + static_cast<std::ptrdiff_t>(m_scratch.size() / 2);
+        std::nth_element(m_scratch.begin(), mid, m_scratch.end());
+        return *mid * MAD_TO_SIGMA;
+    };
+
+    m_fitUs = 0;
+    m_driftPpm = 0;
+    fitLine(std::numeric_limits<double>::infinity());
+    fitLine(std::max(spread() * OUTLIER_SIGMAS, OUTLIER_MIN_US));
+    m_jitterUs = spread();
 }
 
 bool ClockFilter::hasEstimate() const
 {
-    return m_accepted >= SEED_SAMPLES;
+    return m_samples.size() >= SEED_SAMPLES;
 }
 
-int64_t ClockFilter::offsetUs() const
+int64_t ClockFilter::offsetAt(int64_t hostUs) const
 {
-    return m_median;
+    const double x = static_cast<double>(hostUs - m_refHostUs) / 1e6;
+    return m_refOffsetUs + std::llround(m_fitUs + m_driftPpm * x);
+}
+
+int64_t ClockFilter::deviceToHostUs(int64_t devUs) const
+{
+    // solves host + offsetAt(host) = devUs
+    const double u = (static_cast<double>(devUs - m_refOffsetUs - m_refHostUs) - m_fitUs) / (1.0 + m_driftPpm / 1e6);
+    return m_refHostUs + std::llround(u);
+}
+
+int64_t ClockFilter::hostToDeviceUs(int64_t hostUs) const
+{
+    return hostUs + offsetAt(hostUs);
+}
+
+double ClockFilter::driftPpm() const
+{
+    return m_driftPpm;
+}
+
+double ClockFilter::jitterUs() const
+{
+    return m_jitterUs;
 }
 
 int64_t ClockFilter::minRttUs() const

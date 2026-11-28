@@ -695,8 +695,11 @@ ClockStatus Session::clockStatus() const
     const auto &c = d->clock;
     ClockStatus status;
     status.hasEstimate = c.hasEstimate();
-    if (status.hasEstimate)
-        status.offsetUs = c.offsetUs();
+    if (status.hasEstimate) {
+        status.offsetUs = c.offsetAt(d->opts.hostClock());
+        status.driftPpm = c.driftPpm();
+        status.jitterUs = c.jitterUs();
+    }
     status.bestRttUs = c.minRttUs();
     status.accepted = c.acceptedCount();
     status.rejected = c.rejectedCount();
@@ -707,14 +710,14 @@ std::optional<int64_t> Session::deviceToHostUs(uint64_t tDevUs) const
 {
     if (!d->clock.hasEstimate())
         return std::nullopt;
-    return static_cast<int64_t>(tDevUs) - d->clock.offsetUs();
+    return d->clock.deviceToHostUs(static_cast<int64_t>(tDevUs));
 }
 
 std::optional<uint64_t> Session::hostToDeviceUs(int64_t hostUs) const
 {
     if (!d->clock.hasEstimate())
         return std::nullopt;
-    const int64_t dev = hostUs + d->clock.offsetUs();
+    const int64_t dev = d->clock.hostToDeviceUs(hostUs);
     if (dev < 0)
         return std::nullopt;
     return static_cast<uint64_t>(dev);

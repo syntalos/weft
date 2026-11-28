@@ -390,6 +390,7 @@ TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
     const auto status = session.clockStatus();
     REQUIRE(status.hasEstimate);
     CHECK(status.offsetUs == FakeBoard::DEVICE_OFFSET_US);
+    CHECK(status.driftPpm == 0);
     CHECK(status.bestRttUs == 150);
     CHECK(status.accepted == 10);
     CHECK(status.rejected == 0);
