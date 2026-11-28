@@ -75,6 +75,20 @@ uint64_t FakeBoard::deviceNowUs() const
     return static_cast<uint64_t>(m_clock.now + m_offset);
 }
 
+bool FakeBoard::level(uint8_t pin)
+{
+    if (const auto it = m_pulses.find(pin); it != m_pulses.end() && deviceNowUs() >= it->second.endUs) {
+        levels[pin] = it->second.restore;
+        m_pulses.erase(it);
+    }
+    return levels[pin];
+}
+
+uint8_t FakeBoard::modeOf(uint8_t pin) const
+{
+    return pin < m_modes.size() ? m_modes[pin] : uint8_t{WEFT_PIN_UNUSED};
+}
+
 void FakeBoard::emit(uint8_t type, uint8_t seq, const void *payload, uint16_t len)
 {
     std::vector<uint8_t> frame(WEFT_ENCODED_MAX(len));
@@ -147,6 +161,45 @@ void FakeBoard::nack(uint8_t seq, uint8_t type, uint8_t error)
     emit(WEFT_MSG_NACK, seq, &m, sizeof(m));
 }
 
+void FakeBoard::reply(uint8_t seq, uint8_t type, uint8_t error)
+{
+    if (error == WEFT_ERROR_NONE)
+        ack(seq, type);
+    else
+        nack(seq, type, error);
+}
+
+void FakeBoard::resetAll()
+{
+    for (auto &[pin, level] : levels) {
+        if (modeOf(pin) == WEFT_PIN_DOUT)
+            level = false;
+    }
+    m_modes.fill(WEFT_PIN_UNUSED);
+    m_pulses.clear();
+    m_adcMask = 0;
+}
+
+template<typename T>
+bool FakeBoard::take(uint8_t seq, uint8_t type, const uint8_t *payload, uint16_t len, T &out)
+{
+    if (len != sizeof(T)) {
+        nack(seq, type, WEFT_ERROR_BAD_LENGTH);
+        return false;
+    }
+    std::memcpy(&out, payload, sizeof(T));
+    return true;
+}
+
+uint8_t FakeBoard::checkOutput(uint8_t pin, uint8_t mode) const
+{
+    if (pin >= ident.gpio_count)
+        return WEFT_ERROR_BAD_PIN;
+    if (modeOf(pin) != mode)
+        return mode == WEFT_PIN_PWM ? WEFT_ERROR_PIN_NOT_PWM : WEFT_ERROR_PIN_NOT_OUTPUT;
+    return WEFT_ERROR_NONE;
+}
+
 void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16_t len)
 {
     switch (type) {
@@ -154,49 +207,141 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
         emit(WEFT_MSG_IDENT_REPLY, seq, &ident, sizeof(ident));
         return;
 
-    case WEFT_MSG_RESET: {
-        WeftMsgReset m{};
-        std::memcpy(&m, payload, std::min<size_t>(len, sizeof(m)));
-        if (len != sizeof(m) || m.magic != WEFT_RESET_MAGIC)
+    case WEFT_MSG_RESET:
+    case WEFT_MSG_REBOOT_BOOTSEL: {
+        WeftMsgReset m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        if (m.magic != WEFT_RESET_MAGIC) {
             nack(seq, type, WEFT_ERROR_BAD_VALUE);
-        else
-            ack(seq, type);
+            return;
+        }
+        resetAll();
+        ack(seq, type);
         return;
     }
 
     case WEFT_MSG_SET_PIN_MODE: {
-        WeftMsgSetPinMode m{};
-        std::memcpy(&m, payload, std::min<size_t>(len, sizeof(m)));
-        if (rejectPins.contains(m.pin) || ((ident.reserved_pin_mask >> m.pin) & 1u))
+        WeftMsgSetPinMode m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        const bool hasAdc = m.pin >= ident.adc_base_pin
+                            && ((ident.adc_ext_channel_mask >> (m.pin - ident.adc_base_pin)) & 1u);
+        if (m.pin >= ident.gpio_count || rejectPins.contains(m.pin) || ((ident.reserved_pin_mask >> m.pin) & 1u))
             nack(seq, type, WEFT_ERROR_BAD_PIN);
-        else
+        else if (m.mode > WEFT_PIN_MODE_LAST)
+            nack(seq, type, WEFT_ERROR_BAD_MODE);
+        else if (m.mode == WEFT_PIN_AIN && !hasAdc)
+            nack(seq, type, WEFT_ERROR_PIN_NOT_ADC);
+        else {
+            m_modes[m.pin] = m.mode;
+            m_pulses.erase(m.pin);
+            if (m.mode == WEFT_PIN_DOUT)
+                levels[m.pin] = false; // outputs start low
             ack(seq, type);
+        }
         return;
     }
 
     case WEFT_MSG_SET_ADC: {
-        WeftMsgSetAdc m{};
-        std::memcpy(&m, payload, std::min<size_t>(len, sizeof(m)));
-        const auto t = weft_adc_timing_for(m.period_ns, static_cast<unsigned>(std::popcount(m.channel_mask)));
-        if (!t.valid)
+        WeftMsgSetAdc m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        const auto nchan = static_cast<unsigned>(std::popcount(m.channel_mask));
+        const auto t = weft_adc_timing_for(m.period_ns, nchan);
+        if (m.channel_mask == 0 || (m.channel_mask & ~ident.adc_ext_channel_mask) != 0) {
+            nack(seq, type, WEFT_ERROR_PIN_NOT_ADC);
+        } else if (!t.valid) {
             nack(seq, type, WEFT_ERROR_BAD_RATE);
-        else
+        } else {
+            for (unsigned ch = 0; ch < 16; ch++) {
+                if ((m.channel_mask >> ch) & 1u)
+                    m_modes[ident.adc_base_pin + ch] = WEFT_PIN_AIN;
+            }
+            m_adcMask = m.channel_mask;
             ack(seq, type);
+        }
+        return;
+    }
+
+    case WEFT_MSG_WRITE_DIGITAL: {
+        WeftMsgWriteDigital m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        const uint8_t err = checkOutput(m.pin, WEFT_PIN_DOUT);
+        if (err == WEFT_ERROR_NONE) {
+            m_pulses.erase(m.pin);
+            levels[m.pin] = m.level != 0;
+        }
+        reply(seq, type, err);
+        return;
+    }
+
+    case WEFT_MSG_PULSE_DIGITAL: {
+        WeftMsgPulseDigital m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        uint8_t err = checkOutput(m.pin, WEFT_PIN_DOUT);
+        if (err == WEFT_ERROR_NONE && m.duration_us == 0)
+            err = WEFT_ERROR_BAD_VALUE;
+        if (err == WEFT_ERROR_NONE) {
+            // a retrigger restarts the running pulse, but keeps the level from before the first one
+            const bool current = level(m.pin);
+            const bool restore = m_pulses.contains(m.pin) ? m_pulses[m.pin].restore : current;
+            m_pulses[m.pin] = Pulse{.endUs = deviceNowUs() + m.duration_us, .restore = restore};
+            levels[m.pin] = m.level != 0;
+        }
+        reply(seq, type, err);
+        return;
+    }
+
+    case WEFT_MSG_WRITE_PWM: {
+        WeftMsgWritePwm m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        uint8_t err = checkOutput(m.pin, WEFT_PIN_PWM);
+        reply(seq, type, err);
+        return;
+    }
+
+    case WEFT_MSG_PULSE_PWM: {
+        WeftMsgPulsePwm m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        uint8_t err = checkOutput(m.pin, WEFT_PIN_PWM);
+        if (err == WEFT_ERROR_NONE && m.duration_us == 0)
+            err = WEFT_ERROR_BAD_VALUE;
+        reply(seq, type, err);
         return;
     }
 
     case WEFT_MSG_READ_DIGITAL_ONCE: {
-        WeftMsgDigitalOnce r{};
-        r.pin = payload[0];
-        r.level = levels[r.pin] ? 1 : 0;
-        r.t_us = deviceNowUs();
-        emit(WEFT_MSG_DIGITAL_ONCE, seq, &r, sizeof(r));
+        WeftMsgReadDigitalOnce m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        const uint8_t mode = modeOf(m.pin);
+        if (m.pin >= ident.gpio_count) {
+            nack(seq, type, WEFT_ERROR_BAD_PIN);
+        } else if (
+            mode != WEFT_PIN_DOUT && mode != WEFT_PIN_DIN && mode != WEFT_PIN_DIN_PULLUP
+            && mode != WEFT_PIN_DIN_PULLDOWN) {
+            nack(seq, type, WEFT_ERROR_BAD_MODE);
+        } else {
+            WeftMsgDigitalOnce r{};
+            r.pin = m.pin;
+            r.level = level(m.pin) ? 1 : 0;
+            r.t_us = deviceNowUs();
+            emit(WEFT_MSG_DIGITAL_ONCE, seq, &r, sizeof(r));
+        }
         return;
     }
 
     case WEFT_MSG_READ_ANALOG_ONCE: {
+        WeftMsgReadAnalogOnce m;
+        if (!take(seq, type, payload, len, m))
+            return;
         WeftMsgAdcOnce r{};
-        r.channel = payload[0];
+        r.channel = m.channel;
         r.value = 1234;
         r.t_us = deviceNowUs();
         emit(WEFT_MSG_ADC_ONCE, seq, &r, sizeof(r));
@@ -204,8 +349,9 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
     }
 
     case WEFT_MSG_PING: {
-        WeftMsgPing ping{};
-        std::memcpy(&ping, payload, std::min<size_t>(len, sizeof(ping)));
+        WeftMsgPing ping;
+        if (!take(seq, type, payload, len, ping))
+            return;
         WeftMsgPong pong{};
         pong.t1_host_us = ping.t1_host_us;
         pong.t_rx_us = deviceNowUs();
@@ -214,15 +360,25 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
         return;
     }
 
-    case WEFT_MSG_WRITE_DIGITAL:
-    case WEFT_MSG_WRITE_PWM:
-    case WEFT_MSG_PULSE_DIGITAL:
-    case WEFT_MSG_PULSE_PWM:
     case WEFT_MSG_STREAM_START:
-    case WEFT_MSG_STREAM_STOP:
-    case WEFT_MSG_REBOOT_BOOTSEL:
-        ack(seq, type);
+    case WEFT_MSG_STREAM_STOP: {
+        WeftMsgStream m;
+        if (!take(seq, type, payload, len, m))
+            return;
+        uint8_t err = WEFT_ERROR_NONE;
+        if (m.mask == 0 || (m.mask & ~WEFT_STREAM_ALL) != 0) {
+            err = WEFT_ERROR_BAD_VALUE;
+        } else if (type == WEFT_MSG_STREAM_START && (m.mask & WEFT_STREAM_ADC)) {
+            if (m_adcMask == 0)
+                err = WEFT_ERROR_NOT_SUPPORTED;
+            for (unsigned ch = 0; ch < 16; ch++) {
+                if (((m_adcMask >> ch) & 1u) && modeOf(ident.adc_base_pin + ch) != WEFT_PIN_AIN)
+                    err = WEFT_ERROR_PIN_NOT_ADC;
+            }
+        }
+        reply(seq, type, err);
         return;
+    }
 
     default:
         nack(seq, type, WEFT_ERROR_UNKNOWN_TYPE);

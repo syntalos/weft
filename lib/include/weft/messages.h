@@ -73,17 +73,22 @@ struct CmdWritePwm {
     uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
 };
 
-/// A pulse on a pin with a running pulse extends it.
+/**
+ * Set a digital output for durationUs, then restore its previous level.
+ * Pulsing a pin that is already pulsing restarts the duration and keeps the level from
+ * before the first pulse. CmdWriteDigital ends a running pulse.
+ */
 struct CmdPulseDigital {
     uint8_t pin{0};
-    bool level{true}; ///< level during the pulse; the inverse is restored afterwards
+    bool level{true}; ///< level during the pulse
     uint32_t durationUs{0};
     uint64_t execAtUs{0};
 };
 
+/// Like CmdPulseDigital, for the duty cycle of a PWM output.
 struct CmdPulsePwm {
     uint8_t pin{0};
-    uint16_t duty{0}; ///< duty during the pulse; the previous one is restored afterwards
+    uint16_t duty{0}; ///< duty during the pulse
     uint32_t durationUs{0};
     uint64_t execAtUs{0};
 };

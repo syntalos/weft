@@ -101,6 +101,7 @@ TEST_CASE_METHOD(Fixture, "configure() applies pins first, then the ADC")
     CHECK(fake.requests[0].type == WEFT_MSG_SET_PIN_MODE);
     CHECK(fake.requests[2].type == WEFT_MSG_SET_PIN_MODE);
     CHECK(fake.requests[3].type == WEFT_MSG_SET_ADC);
+    CHECK(fake.modeOf(27) == WEFT_PIN_AIN);
 }
 
 TEST_CASE_METHOD(Fixture, "configure() reports the pin the board rejected")
@@ -155,6 +156,7 @@ TEST_CASE_METHOD(Fixture, "calibrateClock() estimates the device clock offset")
 TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is not lost")
 {
     REQUIRE(board.connect());
+    REQUIRE(board.configure(validConfig()));
     fake.emitDigitalEvent(4, true, 1000);
     fake.emitLog(WEFT_LOG_INFO, "hello");
     const auto r = board.request(weft::CmdWriteDigital{.pin = 12, .level = true});
@@ -164,7 +166,7 @@ TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is no
     CHECK(handler.replies.empty()); // request() returns the awaited reply, the handler never sees it
 
     // replies to requests sent with session().send() go to the handler
-    REQUIRE(board.session().send(weft::CmdReadDigital{.pin = 4}, 4));
+    REQUIRE(board.session().send(weft::CmdReadDigital{.pin = 8}, 4));
     REQUIRE(board.processEvents(10ms));
     REQUIRE(handler.replies.size() == 1);
     CHECK(handler.replies[0].tag == 4);
@@ -177,6 +179,7 @@ TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is no
 TEST_CASE_METHOD(Fixture, "A timed out request is cancelled")
 {
     REQUIRE(board.connect());
+    REQUIRE(board.configure(validConfig()));
     fake.silent = true;
     const auto r = board.request(weft::CmdWriteDigital{.pin = 12}, 50ms);
     REQUIRE_FALSE(r.has_value());

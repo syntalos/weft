@@ -35,32 +35,38 @@ struct Fixture {
         const auto data = board.takeOutput();
         session.receive(data, handler);
     }
+
+    const weft::Reply &lastReply() const
+    {
+        REQUIRE_FALSE(handler.replies.empty());
+        return handler.replies.back();
+    }
 };
 
 } // namespace
 
 TEST_CASE_METHOD(Fixture, "Requests are framed and their replies matched")
 {
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut}));
     const auto id = session.send(weft::CmdWriteDigital{.pin = 12, .level = true, .execAtUs = 777}, 42);
     REQUIRE(id.has_value());
     CHECK(session.hasPendingOutput());
-    CHECK(session.requestsInFlight() == 1);
+    CHECK(session.requestsInFlight() == 2);
 
     roundTrip();
 
-    REQUIRE(board.requests.size() == 1);
-    const auto &req = board.requests[0];
-    CHECK(req.type == WEFT_MSG_WRITE_DIGITAL);
-    CHECK(req.seq == static_cast<uint8_t>(*id));
+    const auto reqs = board.requestsOfType(WEFT_MSG_WRITE_DIGITAL);
+    REQUIRE(reqs.size() == 1);
+    CHECK(reqs[0].seq == static_cast<uint8_t>(*id));
     WeftMsgWriteDigital m{};
-    REQUIRE(req.payload.size() == sizeof(m));
-    std::memcpy(&m, req.payload.data(), sizeof(m));
+    REQUIRE(reqs[0].payload.size() == sizeof(m));
+    std::memcpy(&m, reqs[0].payload.data(), sizeof(m));
     CHECK(m.pin == 12);
     CHECK(m.level == 1);
     CHECK(m.exec_at_us == 777);
 
-    REQUIRE(handler.replies.size() == 1);
-    const auto &reply = handler.replies[0];
+    REQUIRE(handler.replies.size() == 2);
+    const auto &reply = handler.replies[1];
     CHECK(reply.id == *id);
     CHECK(reply.tag == 42);
     REQUIRE(std::holds_alternative<weft::CmdWriteDigital>(reply.command));
@@ -103,8 +109,7 @@ TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason and name 
     REQUIRE(session.send(weft::CmdSetPinMode{.pin = 23, .mode = weft::PinMode::DigitalOut}, 23));
     roundTrip();
 
-    REQUIRE(handler.replies.size() == 1);
-    const auto &reply = handler.replies[0];
+    const auto &reply = lastReply();
     CHECK(reply.tag == 23);
     REQUIRE_FALSE(reply.result.has_value());
     CHECK(reply.result.error().kind == weft::ErrorKind::Rejected);
@@ -115,21 +120,57 @@ TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason and name 
 TEST_CASE_METHOD(Fixture, "Read requests return values")
 {
     board.levels[8] = true;
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 8, .mode = weft::PinMode::DigitalIn}));
     REQUIRE(session.send(weft::CmdReadDigital{.pin = 8}, 1));
     REQUIRE(session.send(weft::CmdReadAnalog{.channel = 4}, 2));
     roundTrip();
 
-    REQUIRE(handler.replies.size() == 2);
-    const auto *digital = std::get_if<weft::DigitalValue>(&*handler.replies[0].result);
+    REQUIRE(handler.replies.size() == 3);
+    const auto *digital = std::get_if<weft::DigitalValue>(&*handler.replies[1].result);
     REQUIRE(digital != nullptr);
     CHECK(digital->pin == 8);
     CHECK(digital->level);
     CHECK(digital->tDevUs == board.deviceNowUs());
 
-    const auto *analog = std::get_if<weft::AnalogValue>(&*handler.replies[1].result);
+    const auto *analog = std::get_if<weft::AnalogValue>(&*handler.replies[2].result);
     REQUIRE(analog != nullptr);
     CHECK(analog->channel == 4);
     CHECK(analog->value == 1234);
+}
+
+TEST_CASE_METHOD(Fixture, "Digital pulses restore the previous level")
+{
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut}));
+    REQUIRE(session.send(weft::CmdWriteDigital{.pin = 12, .level = true}));
+    REQUIRE(session.send(weft::CmdPulseDigital{.pin = 12, .level = false, .durationUs = 1000}));
+    roundTrip();
+    CHECK_FALSE(board.level(12));
+
+    // a second pulse restarts the first one and keeps the level from before it
+    clock.advance(600);
+    REQUIRE(session.send(weft::CmdPulseDigital{.pin = 12, .level = false, .durationUs = 1000}));
+    roundTrip();
+    clock.advance(600);
+    CHECK_FALSE(board.level(12));
+    clock.advance(400);
+    CHECK(board.level(12));
+    for (const auto &r : handler.replies)
+        CHECK(r.result.has_value());
+}
+
+TEST_CASE_METHOD(Fixture, "Streaming the ADC needs its pins to stay analog inputs")
+{
+    REQUIRE(session.send(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 1000000}));
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 26, .mode = weft::PinMode::DigitalOut}));
+    REQUIRE(session.send(weft::CmdStartStreams{.streams = weft::Streams::Adc}));
+    roundTrip();
+    REQUIRE_FALSE(lastReply().result.has_value());
+    CHECK(lastReply().result.error().deviceError == weft::DeviceError::PinNotAdc);
+
+    REQUIRE(session.send(weft::CmdSetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn}));
+    REQUIRE(session.send(weft::CmdStartStreams{.streams = weft::Streams::Adc}));
+    roundTrip();
+    CHECK(lastReply().result.has_value());
 }
 
 TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
@@ -394,12 +435,12 @@ TEST_CASE_METHOD(Fixture, "Handlers may send requests from their callbacks")
         {
             RecordingHandler::onReply(reply);
             if (reply.tag == 1)
-                CHECK(session->send(weft::CmdWriteDigital{.pin = 2}, 2).has_value());
+                CHECK(session->send(weft::CmdIdentify{}, 2).has_value());
         }
     } chain;
     chain.session = &session;
 
-    REQUIRE(session.send(weft::CmdWriteDigital{.pin = 1}, 1));
+    REQUIRE(session.send(weft::CmdIdentify{}, 1));
     exchange(session, board, chain);
     CHECK(session.hasPendingOutput());
     exchange(session, board, chain);
