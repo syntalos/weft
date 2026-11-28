@@ -6,7 +6,7 @@
 
 #include "weft/messages.h"
 
-#include "internal.h"
+#include "weft-private.h"
 
 namespace weft
 {

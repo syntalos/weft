@@ -12,7 +12,7 @@
 #include <format>
 #include <thread>
 
-#include "internal.h"
+#include "weft-private.h"
 
 namespace weft
 {

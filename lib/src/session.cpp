@@ -12,7 +12,7 @@
 #include <cstring>
 #include <format>
 
-#include "internal.h"
+#include "weft-private.h"
 #include "weft-adc.h"
 #include "weft-frame.h"
 #include "weft-protocol.h"

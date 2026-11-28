@@ -15,7 +15,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include "internal.h"
+#include "weft-private.h"
 
 namespace weft
 {
