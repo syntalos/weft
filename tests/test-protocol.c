@@ -153,7 +153,6 @@ test_encode_decode_round_trip(void)
     CHECK_EQ(dec.len, WEFT_MAX_PAYLOAD);
     CHECK_EQ(memcmp(dec.payload, big, sizeof(big)), 0);
 
-    CHECK_EQ(dec.frames, 4u);
     CHECK_EQ(dec.crc_errors, 0u);
     CHECK_EQ(dec.framing_errors, 0u);
 }

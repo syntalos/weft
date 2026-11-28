@@ -51,21 +51,14 @@ weft_cobs_encode(uint8_t *out, size_t out_cap, const uint8_t *in, size_t len)
 
     for (size_t read = 0; read < len; read++) {
         const uint8_t b = in[read];
-        if (b == 0) {
-            out[code_idx] = code;
-            code = 1;
-            code_idx = write++;
-            if (write > out_cap)
+        if (b != 0) {
+            if (write >= out_cap)
                 return 0;
-            continue;
+            out[write++] = b;
+            code++;
         }
-        if (write >= out_cap)
-            return 0;
-        out[write++] = b;
-        code++;
-        if (code == 0xFF && read + 1 < len) {
-            /* 254 non-zero bytes: close the block without an implicit zero and
-             * open the next one (only if more input follows) */
+        /* a zero ends the block, as do 254 data bytes if more input follows */
+        if (b == 0 || (code == 0xFF && read + 1 < len)) {
             out[code_idx] = code;
             code = 1;
             code_idx = write++;
@@ -172,6 +165,5 @@ weft_decoder_push(WeftDecoder *d, uint8_t byte)
     d->seq = d->raw[1];
     d->len = (uint16_t)(raw_len - 3);
     d->payload = &d->raw[2];
-    d->frames++;
     return true;
 }

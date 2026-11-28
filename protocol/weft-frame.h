@@ -69,7 +69,6 @@ typedef struct {
     uint16_t len;
     const uint8_t *payload; /* points into raw[] */
 
-    uint32_t frames;
     uint32_t crc_errors;
     uint32_t framing_errors;
 
