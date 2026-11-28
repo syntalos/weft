@@ -183,9 +183,9 @@ QWidget *MainWindow::createPinsPage()
     connect(pulseSpin, &QSpinBox::valueChanged, this, [this](int us) {
         m_pinTable->setPulseLength(static_cast<uint32_t>(us));
     });
-    connect(m_pinTable, &PinTable::commandRequested, this, [this](const weft::Command &command, uint64_t tag) {
-        inWorker([worker = m_worker, command, tag] {
-            worker->send(command, tag);
+    connect(m_pinTable, &PinTable::commandRequested, this, [this](const weft::Command &command) {
+        inWorker([worker = m_worker, command] {
+            worker->send(command);
         });
     });
     connect(m_pinTable, &PinTable::analogPinsChanged, this, &MainWindow::updateAdcInfo);
@@ -420,8 +420,6 @@ void MainWindow::rebootToBootsel()
            "flash new firmware, and is disconnected here."));
     if (answer != QMessageBox::Yes)
         return;
-    m_busy = true;
-    updateActions();
     inWorker([worker = m_worker] {
         worker->rebootToBootsel();
     });
@@ -507,11 +505,16 @@ void MainWindow::boardOpened(const weft::BoardInfo &info)
     m_busy = false;
     m_board = info;
     m_pinTable->setBoard(info);
-    m_boardLabel->setText(tr("%1 · %2 · firmware %3 · protocol %4.%5 · serial number %6")
-                              .arg(qstr(info.boardName), qstr(weft::toString(info.chip)), qstr(info.firmwareVersion()))
-                              .arg(info.protoMajor)
-                              .arg(info.protoMinor)
-                              .arg(qstr(info.serialNumber())));
+    const QString description = tr("%1 · %2 · firmware %3 · protocol %4.%5 · serial number %6")
+                                    .arg(
+                                        qstr(info.boardName),
+                                        qstr(weft::toString(info.chip)),
+                                        qstr(info.firmwareVersion()))
+                                    .arg(info.protoMajor)
+                                    .arg(info.protoMinor)
+                                    .arg(qstr(info.serialNumber()));
+    m_boardLabel->setText(description);
+    showMessage(tr("Connected: %1").arg(description), false);
     m_lbOutPin->setMaximum(static_cast<int>(info.gpioCount) - 1);
     m_lbInPin->setMaximum(static_cast<int>(info.gpioCount) - 1);
     updateActions();

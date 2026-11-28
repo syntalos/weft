@@ -9,25 +9,19 @@
 #include <QElapsedTimer>
 #include <QList>
 #include <QObject>
+#include <QSerialPort>
 #include <QString>
 #include <deque>
 #include <memory>
 #include <optional>
-#include <utility>
+#include <string_view>
 
 #include <weft/weft.h>
 
 #include "linkdata.h"
 #include "qserialtransport.h"
 
-class QSerialPort;
 class QTimer;
-
-/// Tag of requests sent for a pin from the pin table, so replies can name the pin.
-constexpr uint64_t pinTag(int gpio)
-{
-    return 0x10000u | static_cast<unsigned>(gpio);
-}
 
 struct LoopbackParams {
     int outPin{2};
@@ -46,8 +40,11 @@ struct LoopbackReport {
 };
 
 /**
- * Talks to a board in a thread of its own, so GUI load can not delay reading from the port
- * (which would spoil the clock synchronization).
+ * Talks to a board in its own thread, so GUI load does not delay reading from the port
+ * (which would skew the clock sync).
+ *
+ * weft::Board is only used to connect, calibrate the clock and reset the board in close().
+ * Otherwise, requests go through weft::Session::send() and their outcome arrives in onReply().
  *
  * All public methods must run in the worker's thread, so call them via QMetaObject::invokeMethod().
  * Results come back as signals.
@@ -62,7 +59,7 @@ public:
 
     void open(const QString &portName);
     void close();
-    void send(const weft::Command &command, uint64_t tag);
+    void send(const weft::Command &command);
     void startStreams(uint16_t adcChannelMask, uint32_t adcPeriodNs);
     void stopStreams();
     void runLoopback(const LoopbackParams &params);
@@ -72,6 +69,7 @@ signals:
     void opened(const weft::BoardInfo &info);
     void closed(const QString &note);
     void message(const QString &text, bool problem);
+    /// emitted for every startStreams() and stopStreams() call, also if nothing changed
     void streamingChanged(bool streaming);
     void digitalEvents(const QList<weft::DigitalEvent> &events);
     void analogData(const AnalogChunk &chunk);
@@ -84,7 +82,8 @@ private:
     struct LoopbackRun {
         LoopbackParams params{};
         int index{0};
-        bool startedStreams{false};
+        bool startedStreams{false}; ///< runLoopback() started the digital stream, finishLoopbackPulse() stops it
+        bool waitingForStreams{false};
         int64_t sentUs{0};
         std::optional<uint64_t> scheduledUs{};
         std::optional<uint64_t> riseUs{};
@@ -95,28 +94,19 @@ private:
         int captured{0};
     };
 
-    /// run a blocking weft::Board call, keeping readIncoming() from competing for the data
-    template<typename F>
-    auto blocking(F &&call)
-    {
-        m_blocking = true;
-        auto result = call();
-        m_blocking = false;
-        flushBatches();
-        if (!m_portProblem.isEmpty())
-            fail(std::exchange(m_portProblem, QString()));
-        return result;
-    }
+    bool queue(const weft::Command &command, uint64_t tag = 0);
+    void handleReply(const weft::Command &command, uint64_t tag, const weft::Result<weft::ReplyValue> &result);
+    void streamsStarted(bool started);
 
     void readIncoming();
     void writePending();
-    void sendPing();
+    void serviceSession();
     void publishStats();
-    void portErrorOccurred();
+    void portErrorOccurred(QSerialPort::SerialPortError error);
     void flushBatches();
-    void resetStats();
+    void resetCounters();
     void fail(const QString &problem);
-    void closeQuietly(const QString &note);
+    void closePort(const QString &note);
 
     void startLoopbackPulse();
     void finishLoopbackPulse();
@@ -134,19 +124,16 @@ private:
     QSerialPort *m_port;
     QSerialTransport m_transport;
     std::unique_ptr<weft::Board> m_board;
-    QTimer *m_pingTimer;
+    QTimer *m_serviceTimer;
     QTimer *m_statsTimer;
     QTimer *m_loopbackTimer;
 
-    bool m_blocking{false};
     bool m_streaming{false};
-    QString m_portProblem;
-    double m_pingPhase{0};
 
     QList<weft::DigitalEvent> m_events;
     AnalogChunk m_chunk;
-    QList<int> m_rttAccepted;
-    QList<int> m_rttRejected;
+    QList<int> m_rttAccepted = QList<int>(LinkStats::RTT_BINS, 0);
+    QList<int> m_rttRejected = QList<int>(LinkStats::RTT_BINS, 0);
     QElapsedTimer m_rateClock;
     size_t m_rowsSinceStats{0};
     std::deque<weft::ClockSample> m_clockSamples; /// accepted pings of the drift window

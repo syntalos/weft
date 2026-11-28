@@ -43,7 +43,7 @@ public:
     void showAnalogValue(int channel, int value);
 
 signals:
-    void commandRequested(const weft::Command &command, uint64_t tag);
+    void commandRequested(const weft::Command &command);
     void analogPinsChanged();
 
 private:
@@ -58,21 +58,26 @@ private:
         ColCount
     };
 
+    struct OutputState {
+        bool high{false};
+        uint16_t duty{0};
+    };
+
     struct Row {
         QComboBox *mode{nullptr};
         QComboBox *edges{nullptr};
         QSpinBox *debounce{nullptr};
         QSpinBox *pwmFreq{nullptr};
         QLabel *state{nullptr};
-        bool outputHigh{false};
-        uint16_t duty{0};
+        OutputState output{};
     };
 
     weft::PinMode modeOf(int gpio) const;
     void modeChanged(int gpio);
     void sendPinMode(int gpio);
+    void sendPwm(int gpio);
     void rebuildControl(int gpio);
-    void request(const weft::Command &command, int gpio);
+    void request(const weft::Command &command);
 
     std::optional<weft::BoardInfo> m_board;
     QList<Row> m_rows;

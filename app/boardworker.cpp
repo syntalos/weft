@@ -6,7 +6,6 @@
 
 #include "boardworker.h"
 
-#include <QSerialPort>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -20,11 +19,15 @@ using namespace std::chrono_literals;
 namespace
 {
 
-constexpr int PING_INTERVAL_MS = 100;
+constexpr auto PING_INTERVAL = 100ms;
 constexpr int STATS_INTERVAL_MS = 250;
-// tags of loopback pulses; tags below this are pin table requests (see pinTag())
-constexpr uint64_t LOOPBACK_TAG = 1ull << 32;
-// loopback pulses are scheduled this far ahead, so the input edge can be compared with the output switching
+constexpr unsigned CALIBRATION_PINGS = 48;
+// tags only tell requests of the same command apart, 0 is the default tag
+// tag of the CmdSetAdc from startStreams(), CmdStartStreams follows once the board accepts it
+constexpr uint64_t START_STREAMS_TAG = 1;
+// tag of the first loopback pulse, the following ones count up from it
+constexpr uint64_t LOOPBACK_TAG = 1;
+// loopback pulses are scheduled this far ahead, so each CmdPulseDigital reaches the board before its execAtUs
 constexpr int64_t LOOPBACK_LEAD_US = 5000;
 // clock drift is fitted over the accepted pings of this long a time
 constexpr int64_t DRIFT_WINDOW_US = 10 * 60 * 1000000ll;
@@ -99,29 +102,25 @@ BoardWorker::BoardWorker(QObject *parent)
     : QObject(parent),
       m_port(new QSerialPort(this)),
       m_transport(m_port),
-      m_pingTimer(new QTimer(this)),
+      m_serviceTimer(new QTimer(this)),
       m_statsTimer(new QTimer(this)),
       m_loopbackTimer(new QTimer(this))
 {
-    m_pingTimer->setTimerType(Qt::PreciseTimer);
-    m_pingTimer->setInterval(PING_INTERVAL_MS);
+    m_serviceTimer->setSingleShot(true);
+    m_serviceTimer->setTimerType(Qt::PreciseTimer);
     m_statsTimer->setInterval(STATS_INTERVAL_MS);
     m_loopbackTimer->setSingleShot(true);
 
-    connect(m_port, &QSerialPort::readyRead, this, &BoardWorker::readIncoming);
-    connect(m_port, &QSerialPort::errorOccurred, this, &BoardWorker::portErrorOccurred);
-    connect(m_pingTimer, &QTimer::timeout, this, &BoardWorker::sendPing);
+    connect(m_serviceTimer, &QTimer::timeout, this, &BoardWorker::serviceSession);
     connect(m_statsTimer, &QTimer::timeout, this, &BoardWorker::publishStats);
     connect(m_loopbackTimer, &QTimer::timeout, this, &BoardWorker::finishLoopbackPulse);
-    resetStats();
 }
 
 BoardWorker::~BoardWorker() = default;
 
 void BoardWorker::open(const QString &portName)
 {
-    closeQuietly({});
-    m_portProblem.clear();
+    closePort({});
     m_port->setPortName(portName);
     if (!m_port->open(QIODevice::ReadWrite)) {
         emit message(tr("Unable to open %1: %2").arg(portName, m_port->errorString()), true);
@@ -131,64 +130,66 @@ void BoardWorker::open(const QString &portName)
     // the board only talks to a host that has set DTR, and QSerialPort does not on Windows
     m_port->setDataTerminalReady(true);
 
-    m_board = std::make_unique<weft::Board>(m_transport);
-    m_board->setHandler(this);
-    resetStats();
+    weft::SessionHandler &handler = *this;
+    m_board = std::make_unique<weft::Board>(m_transport, handler, weft::SessionOptions{.pingInterval = PING_INTERVAL});
+    resetCounters();
 
-    const auto info = blocking([this] {
-        return m_board->connect();
-    });
-    if (!m_board)
-        return;
+    const auto info = m_board->connect();
     if (!info) {
         fail(tr("Unable to connect to %1: %2").arg(portName, qstr(info.error().message)));
         return;
     }
-    emit message(
-        tr("Connected to %1 at %2 (%3, firmware %4, serial number %5)")
-            .arg(qstr(info->boardName), portName, qstr(weft::toString(info->chip)))
-            .arg(qstr(info->firmwareVersion()), qstr(info->serialNumber())),
-        false);
+    emit opened(*info);
 
-    const unsigned accepted = blocking([this] {
-        return m_board->calibrateClock();
-    });
-    if (!m_board)
+    const auto accepted = m_board->calibrateClock(CALIBRATION_PINGS);
+    if (accepted) {
+        emit message(
+            tr("Clock calibrated: %1 of %2 pings accepted, best round trip %3 µs")
+                .arg(*accepted)
+                .arg(CALIBRATION_PINGS)
+                .arg(m_board->session().clockStatus().bestRttUs),
+            false);
+    } else if (accepted.error().kind == weft::ErrorKind::Timeout) {
+        // not fatal, the regular pings can still produce a clock estimate
+        emit message(tr("Unable to calibrate the clock: %1").arg(qstr(accepted.error().message)), true);
+    } else {
+        fail(tr("Unable to calibrate the clock: %1").arg(qstr(accepted.error().message)));
         return;
-    emit message(
-        tr("Clock calibrated: %1 of 48 pings accepted, best round trip %2 µs")
-            .arg(accepted)
-            .arg(m_board->session().clockFilter().minRttUs()),
-        false);
+    }
 
-    m_pingTimer->start();
+    // from here on, the port is served by the event loop
+    connect(m_port, &QSerialPort::readyRead, this, &BoardWorker::readIncoming);
+    // queued, so fail() never resets m_board while we are still using it
+    connect(m_port, &QSerialPort::errorOccurred, this, &BoardWorker::portErrorOccurred, Qt::QueuedConnection);
     m_statsTimer->start();
     m_rateClock.start();
-    emit opened(*info);
+    serviceSession();
     readIncoming();
 }
 
 void BoardWorker::close()
 {
     if (m_board) {
-        // return the board to its safe state
-        blocking([this] {
-            m_board->shutdown();
-            return 0;
-        });
+        // Board::shutdown() reads the port itself, so stop serving it from the event loop
+        m_port->disconnect(this);
+        m_board->shutdown();
     }
-    closeQuietly({});
+    closePort({});
 }
 
-void BoardWorker::closeQuietly(const QString &note)
+void BoardWorker::closePort(const QString &note)
 {
     const bool wasOpen = m_port->isOpen();
-    m_pingTimer->stop();
+    m_port->disconnect(this);
+    m_serviceTimer->stop();
     m_statsTimer->stop();
     m_loopbackTimer->stop();
     m_loopback.reset();
     m_board.reset();
-    m_port->close();
+    m_events.clear();
+    m_chunk = AnalogChunk{};
+    if (wasOpen)
+        m_port->close();
     if (m_streaming) {
         m_streaming = false;
         emit streamingChanged(false);
@@ -200,34 +201,36 @@ void BoardWorker::closeQuietly(const QString &note)
 void BoardWorker::fail(const QString &problem)
 {
     emit message(problem, true);
-    closeQuietly({});
+    closePort({});
 }
 
-void BoardWorker::portErrorOccurred()
+void BoardWorker::portErrorOccurred(QSerialPort::SerialPortError error)
 {
-    const auto error = m_port->error();
-    if (error == QSerialPort::NoError || error == QSerialPort::TimeoutError)
+    if (!m_board || error == QSerialPort::NoError || error == QSerialPort::TimeoutError)
         return;
-    const QString problem = error == QSerialPort::ResourceError
-                                ? tr("The board was disconnected.")
-                                : tr("Serial port error: %1").arg(m_port->errorString());
-    // a blocking call is still using the board; fail once it returns
-    if (m_blocking)
-        m_portProblem = problem;
-    else if (m_port->isOpen())
-        fail(problem);
+    fail(
+        error == QSerialPort::ResourceError ? tr("The board was disconnected.")
+                                            : tr("Serial port error: %1").arg(m_port->errorString()));
 }
 
-void BoardWorker::send(const weft::Command &command, uint64_t tag)
+void BoardWorker::send(const weft::Command &command)
+{
+    queue(command);
+    writePending();
+}
+
+bool BoardWorker::queue(const weft::Command &command, uint64_t tag)
 {
     if (!m_board)
-        return;
-    if (const auto r = m_board->session().send(command, tag); !r)
-        emit message(
-            tr("Unable to send %1: %2")
-                .arg(qstr(weft::toString(weft::messageTypeOf(command))), qstr(r.error().message)),
-            true);
-    writePending();
+        return false;
+    const auto sent = m_board->session().send(command, tag);
+    if (sent)
+        return true;
+
+    auto error = sent.error();
+    error.message = tr("Unable to send %1: %2").arg(qstr(weft::toString(command)), qstr(error.message)).toStdString();
+    handleReply(command, tag, std::unexpected(std::move(error)));
+    return false;
 }
 
 void BoardWorker::startStreams(uint16_t adcChannelMask, uint32_t adcPeriodNs)
@@ -236,32 +239,12 @@ void BoardWorker::startStreams(uint16_t adcChannelMask, uint32_t adcPeriodNs)
         emit streamingChanged(m_streaming);
         return;
     }
-    if (adcChannelMask != 0) {
-        const auto r = blocking([&] {
-            return m_board->request(weft::SetAdc{.channelMask = adcChannelMask, .periodNs = adcPeriodNs});
-        });
-        if (!m_board)
-            return;
-        if (!r) {
-            emit message(tr("Unable to configure the analog inputs: %1").arg(qstr(r.error().message)), true);
-            emit streamingChanged(false);
-            return;
-        }
-    }
-
-    const auto streams = adcChannelMask != 0 ? weft::Streams::Digital | weft::Streams::Adc : weft::Streams::Digital;
-    const auto r = blocking([&] {
-        return m_board->request(weft::StartStreams{.streams = streams});
-    });
-    if (!m_board)
-        return;
-    if (!r) {
-        emit message(tr("Unable to start streaming: %1").arg(qstr(r.error().message)), true);
-        emit streamingChanged(false);
-        return;
-    }
-    m_streaming = true;
-    emit streamingChanged(true);
+    // with ADC channels, handleReply() sends CmdStartStreams once the board accepts the CmdSetAdc
+    if (adcChannelMask != 0)
+        queue(weft::CmdSetAdc{.channelMask = adcChannelMask, .periodNs = adcPeriodNs}, START_STREAMS_TAG);
+    else
+        queue(weft::CmdStartStreams{.streams = weft::Streams::Digital});
+    writePending();
 }
 
 void BoardWorker::stopStreams()
@@ -270,36 +253,72 @@ void BoardWorker::stopStreams()
         emit streamingChanged(m_streaming);
         return;
     }
-    const auto r = blocking([this] {
-        return m_board->request(weft::StopStreams{});
-    });
-    if (!m_board)
-        return;
-    if (!r)
-        emit message(tr("Unable to stop streaming: %1").arg(qstr(r.error().message)), true);
-    m_streaming = false;
-    emit streamingChanged(false);
+    queue(weft::CmdStopStreams{});
+    writePending();
 }
 
 void BoardWorker::rebootToBootsel()
 {
-    if (!m_board)
-        return;
-    const auto r = blocking([this] {
-        return m_board->request(weft::RebootBootsel{});
-    });
-    if (!m_board)
-        return;
-    if (!r) {
-        emit message(tr("Unable to reboot the board: %1").arg(qstr(r.error().message)), true);
-        return;
+    queue(weft::CmdRebootBootsel{});
+    writePending();
+}
+
+void BoardWorker::handleReply(const weft::Command &command, uint64_t tag, const weft::Result<weft::ReplyValue> &result)
+{
+    if (!result)
+        emit message(qstr(result.error().message), true);
+
+    if (std::holds_alternative<weft::CmdSetAdc>(command)) {
+        if (tag != START_STREAMS_TAG)
+            return;
+        if (result)
+            queue(weft::CmdStartStreams{.streams = weft::Streams::All});
+        else
+            streamsStarted(false);
+    } else if (std::holds_alternative<weft::CmdStartStreams>(command)) {
+        streamsStarted(result.has_value());
+    } else if (std::holds_alternative<weft::CmdStopStreams>(command)) {
+        m_streaming = false;
+        emit streamingChanged(false);
+    } else if (std::holds_alternative<weft::CmdRebootBootsel>(command)) {
+        // close from the event loop, as we may be within Session::receive() here
+        if (result)
+            QMetaObject::invokeMethod(
+                this,
+                [this] {
+                    closePort(tr("The board rebooted into its USB bootloader."));
+                },
+                Qt::QueuedConnection);
+    } else if (std::holds_alternative<weft::CmdPulseDigital>(command)) {
+        if (result && m_loopback && tag == LOOPBACK_TAG + static_cast<uint64_t>(m_loopback->index))
+            m_loopback->ackUs.append(m_board->session().hostNowUs() - m_loopback->sentUs);
+    } else if (result) {
+        if (const auto *v = std::get_if<weft::DigitalValue>(&*result))
+            emit digitalValue(v->pin, v->level);
+        else if (const auto *a = std::get_if<weft::AnalogValue>(&*result))
+            emit analogValue(a->channel, a->value);
     }
-    closeQuietly(tr("The board rebooted into its USB bootloader."));
+}
+
+void BoardWorker::streamsStarted(bool started)
+{
+    m_streaming = started;
+    emit streamingChanged(started);
+
+    if (!m_loopback || !m_loopback->waitingForStreams)
+        return;
+    if (started) {
+        m_loopback->waitingForStreams = false;
+        startLoopbackPulse();
+    } else {
+        m_loopback.reset();
+        emit loopbackProgress(LoopbackReport{.summary = tr("The test could not start."), .finished = true});
+    }
 }
 
 void BoardWorker::readIncoming()
 {
-    if (m_blocking || !m_board)
+    if (!m_board)
         return;
     // take the time first, it dates the replies to pings
     const int64_t rxTime = m_board->session().hostNowUs();
@@ -330,15 +349,18 @@ void BoardWorker::writePending()
     }
 }
 
-void BoardWorker::sendPing()
+void BoardWorker::serviceSession()
 {
-    if (!m_board || m_blocking)
+    if (!m_board)
         return;
-    // spread the pings over the 1 ms USB frame, see weft::Session::sendPing()
-    m_pingPhase = std::fmod(m_pingPhase + 0.6180339887498949, 1.0);
-    std::this_thread::sleep_for(std::chrono::microseconds(std::lround(m_pingPhase * 1000)));
-    if (const auto r = m_board->session().sendPing(); !r)
-        emit message(tr("Unable to send a ping: %1").arg(qstr(r.error().message)), true);
+    auto &session = m_board->session();
+    auto wait = session.service(*this);
+    // QTimer only has whole milliseconds, sleep off the sub-millisecond rest so pings keep their phase in the USB frame
+    if (wait < 1ms) {
+        std::this_thread::sleep_for(wait);
+        wait = session.service(*this);
+    }
+    m_serviceTimer->start(std::chrono::floor<std::chrono::milliseconds>(wait));
     writePending();
 }
 
@@ -347,7 +369,6 @@ void BoardWorker::publishStats()
     if (!m_board)
         return;
     auto &session = m_board->session();
-    session.expireRequests(2s, *this);
 
     const auto &filter = session.clockFilter();
     LinkStats stats;
@@ -366,8 +387,6 @@ void BoardWorker::publishStats()
     const qint64 elapsedMs = m_rateClock.restart();
     stats.adcRowRate = elapsedMs > 0 ? static_cast<double>(m_rowsSinceStats) * 1000.0 / elapsedMs : 0;
     m_rowsSinceStats = 0;
-
-    flushBatches();
     emit linkStats(stats);
 }
 
@@ -383,14 +402,12 @@ void BoardWorker::flushBatches()
     }
 }
 
-void BoardWorker::resetStats()
+void BoardWorker::resetCounters()
 {
-    m_rttAccepted = QList<int>(LinkStats::RTT_BINS, 0);
-    m_rttRejected = QList<int>(LinkStats::RTT_BINS, 0);
+    m_rttAccepted.fill(0);
+    m_rttRejected.fill(0);
     m_rowsSinceStats = 0;
     m_clockSamples.clear();
-    m_events.clear();
-    m_chunk = AnalogChunk{};
 }
 
 void BoardWorker::onDigitalEvent(const weft::DigitalEvent &event)
@@ -438,20 +455,7 @@ void BoardWorker::onEventOverflow(uint32_t lostCount)
 
 void BoardWorker::onReply(const weft::Reply &reply)
 {
-    if (m_loopback && reply.tag == LOOPBACK_TAG + static_cast<uint64_t>(m_loopback->index))
-        m_loopback->ackUs.append(m_board->session().hostNowUs() - m_loopback->sentUs);
-
-    if (!reply.result) {
-        QString text = qstr(reply.result.error().message);
-        if ((reply.tag & ~0xFFull) == pinTag(0))
-            text = tr("GPIO %1: %2").arg(reply.tag & 0xFF).arg(text);
-        emit message(text, true);
-        return;
-    }
-    if (const auto *v = std::get_if<weft::DigitalValue>(&*reply.result))
-        emit digitalValue(v->pin, v->level);
-    else if (const auto *a = std::get_if<weft::AnalogValue>(&*reply.result))
-        emit analogValue(a->channel, a->value);
+    handleReply(reply.command, reply.tag, reply.result);
 }
 
 void BoardWorker::onClockSample(const weft::ClockSample &sample)
@@ -479,37 +483,27 @@ void BoardWorker::runLoopback(const LoopbackParams &params)
         return;
     }
     m_loopback = LoopbackRun{.params = params};
-
-    // the edges come in as digital events
-    if (!m_streaming) {
-        const auto r = blocking([this] {
-            return m_board->request(weft::StartStreams{.streams = weft::Streams::Digital});
-        });
-        if (!m_board)
-            return;
-        if (!r) {
-            emit message(tr("Unable to start streaming: %1").arg(qstr(r.error().message)), true);
-            m_loopback.reset();
-            emit loopbackProgress(LoopbackReport{.summary = tr("The test could not start."), .finished = true});
-            return;
-        }
+    if (m_streaming) {
+        startLoopbackPulse();
+    } else {
+        // the input's edges arrive as digital events, so the digital stream must run
         m_loopback->startedStreams = true;
-        m_streaming = true;
-        emit streamingChanged(true);
+        m_loopback->waitingForStreams = true;
+        queue(weft::CmdStartStreams{.streams = weft::Streams::Digital});
     }
-    startLoopbackPulse();
+    writePending();
 }
 
 void BoardWorker::startLoopbackPulse()
 {
     auto &lb = *m_loopback;
-    auto &session = m_board->session();
+    const auto &session = m_board->session();
     lb.riseUs.reset();
     lb.fallUs.reset();
     lb.sentUs = session.hostNowUs();
     lb.scheduledUs = session.hostToDeviceUs(lb.sentUs + LOOPBACK_LEAD_US);
-    send(
-        weft::PulseDigital{
+    queue(
+        weft::CmdPulseDigital{
             .pin = static_cast<uint8_t>(lb.params.outPin),
             .level = true,
             .durationUs = lb.params.pulseUs,
@@ -539,6 +533,7 @@ void BoardWorker::finishLoopbackPulse()
     emit loopbackProgress(loopbackReport(finished));
     if (!finished) {
         startLoopbackPulse();
+        writePending();
         return;
     }
 
