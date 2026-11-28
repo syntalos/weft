@@ -69,6 +69,18 @@ static const uint64_t g_reserved_mask =
 #endif
     0ull;
 
+static inline bool
+wf_mode_is_input(WeftPinMode mode)
+{
+    return mode == WEFT_PIN_DIN || mode == WEFT_PIN_DIN_PULLUP || mode == WEFT_PIN_DIN_PULLDOWN;
+}
+
+static inline uint8_t
+wf_read_level(uint pin)
+{
+    return (uint8_t)gpio_get(pin);
+}
+
 /*
  * Edge event ring.
  *
@@ -164,7 +176,7 @@ wf_debounce_recheck_cb(alarm_id_t id, void *user_data)
     /* the GPIO interrupt has a higher priority and touches the same state */
     const uint32_t irq_state = save_and_disable_interrupts();
     if (p->recheck_pending && p->recheck_alarm == id)
-        wf_input_settle(pin, p, gpio_get(pin));
+        wf_input_settle(pin, p, wf_read_level(pin));
     restore_interrupts(irq_state);
     return 0;
 }
@@ -177,7 +189,7 @@ __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
     if (gpio >= NUM_BANK0_GPIOS)
         return;
     WeftPinState *p = &g_pins[gpio];
-    if (!weft_pins_mode_is_input(p->mode))
+    if (!wf_mode_is_input(p->mode))
         return;
 
     if (now < p->lockout_end_us) {
@@ -195,7 +207,7 @@ __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
     }
 
     /* read the pad level, as @events can have both edges set after a fast glitch */
-    const uint8_t level = gpio_get(gpio) ? 1 : 0;
+    const uint8_t level = wf_read_level(gpio);
     if (p->recheck_pending) {
         /* the lockout is over but wf_debounce_recheck_cb() has not run yet, so the input sat at
          * !level from the last ignored edge until now */
@@ -390,8 +402,8 @@ weft_pins_emit_initial_snapshots(void)
     const uint64_t now = time_us_64();
     for (uint pin = 0; pin < NUM_BANK0_GPIOS; pin++) {
         const WeftPinState *p = &g_pins[pin];
-        if (weft_pins_mode_is_input(p->mode) && (p->flags & WEFT_PINF_REPORT_INITIAL))
-            wf_ring_push(pin, gpio_get(pin) ? 1 : 0, WEFT_EVF_SNAPSHOT, now);
+        if (wf_mode_is_input(p->mode) && (p->flags & WEFT_PINF_REPORT_INITIAL))
+            wf_ring_push(pin, wf_read_level(pin), WEFT_EVF_SNAPSHOT, now);
     }
 }
 
@@ -437,10 +449,10 @@ weft_pins_read_digital(uint pin, uint8_t *level, uint64_t *t_us)
     if (!weft_pins_valid(pin))
         return WEFT_ERROR_BAD_PIN;
     const WeftPinMode mode = g_pins[pin].mode;
-    if (!weft_pins_mode_is_input(mode) && mode != WEFT_PIN_DOUT)
+    if (!wf_mode_is_input(mode) && mode != WEFT_PIN_DOUT)
         return WEFT_ERROR_BAD_MODE;
 
-    *level = gpio_get(pin) ? 1 : 0;
+    *level = wf_read_level(pin);
     *t_us = time_us_64();
     return WEFT_ERROR_NONE;
 }

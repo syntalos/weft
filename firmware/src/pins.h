@@ -25,11 +25,6 @@ bool weft_pins_valid(uint pin);
 /** The mode of a pin, WEFT_PIN_UNUSED for invalid pins. */
 WeftPinMode weft_pins_get_mode(uint pin);
 
-static inline bool weft_pins_mode_is_input(WeftPinMode mode)
-{
-    return mode == WEFT_PIN_DIN || mode == WEFT_PIN_DIN_PULLUP || mode == WEFT_PIN_DIN_PULLDOWN;
-}
-
 /**
  * Configure a pin, releasing its previous configuration. The @p flags and @p param have the same
  * meaning as in WeftMsgSetPinMode. On error, the pin is left unchanged.

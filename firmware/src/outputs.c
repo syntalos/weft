@@ -344,6 +344,19 @@ wf_check_output(uint pin, WeftPinMode mode)
     return WEFT_ERROR_NONE;
 }
 
+static WeftError
+wf_pulse(WeftPinMode mode, uint pin, uint16_t value, uint32_t duration_us, uint64_t exec_at_us)
+{
+    const WeftError err = wf_check_output(pin, mode);
+    if (err != WEFT_ERROR_NONE)
+        return err;
+    if (duration_us == 0)
+        return WEFT_ERROR_BAD_VALUE;
+
+    const WeftOutputAction a = {.pin = (uint8_t)pin, .value = value, .pulse_us = duration_us};
+    return wf_submit(&a, exec_at_us);
+}
+
 WeftError
 weft_outputs_write_digital(uint pin, uint8_t level, uint64_t exec_at_us)
 {
@@ -374,25 +387,11 @@ weft_outputs_write_pwm(uint pin, uint16_t duty, uint32_t freq_hz, uint64_t exec_
 WeftError
 weft_outputs_pulse_digital(uint pin, uint8_t level, uint32_t duration_us, uint64_t exec_at_us)
 {
-    const WeftError err = wf_check_output(pin, WEFT_PIN_DOUT);
-    if (err != WEFT_ERROR_NONE)
-        return err;
-    if (duration_us == 0)
-        return WEFT_ERROR_BAD_VALUE;
-
-    const WeftOutputAction a = {.pin = (uint8_t)pin, .value = level ? 1 : 0, .pulse_us = duration_us};
-    return wf_submit(&a, exec_at_us);
+    return wf_pulse(WEFT_PIN_DOUT, pin, level ? 1 : 0, duration_us, exec_at_us);
 }
 
 WeftError
 weft_outputs_pulse_pwm(uint pin, uint16_t duty, uint32_t duration_us, uint64_t exec_at_us)
 {
-    const WeftError err = wf_check_output(pin, WEFT_PIN_PWM);
-    if (err != WEFT_ERROR_NONE)
-        return err;
-    if (duration_us == 0)
-        return WEFT_ERROR_BAD_VALUE;
-
-    const WeftOutputAction a = {.pin = (uint8_t)pin, .value = duty, .pulse_us = duration_us};
-    return wf_submit(&a, exec_at_us);
+    return wf_pulse(WEFT_PIN_PWM, pin, duty, duration_us, exec_at_us);
 }

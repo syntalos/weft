@@ -51,6 +51,8 @@
 #define WEFT_USBD_CDC_CMD_MAX_SIZE 8
 #define WEFT_USBD_CDC_IN_OUT_MAX_SIZE 64
 
+#define WEFT_USBD_DESC_STR_MAX 32
+
 enum {
     WEFT_USBD_STR_0 = 0,
     WEFT_USBD_STR_MANUF,
@@ -63,7 +65,7 @@ enum {
 
 /* picotool-compatible vendor reset interface (see usb-reset-iface.c) */
 #define WEFT_RPI_RESET_DESCRIPTOR(_itfnum, _stridx)                                                                    \
-    9, TUSB_DESC_INTERFACE, _itfnum, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC, RESET_INTERFACE_SUBCLASS,                       \
+    WEFT_RPI_RESET_DESC_LEN, TUSB_DESC_INTERFACE, _itfnum, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC, RESET_INTERFACE_SUBCLASS, \
         RESET_INTERFACE_PROTOCOL, _stridx,
 
 static const tusb_desc_device_t usbd_desc_device = {
@@ -122,8 +124,7 @@ const uint16_t *
 tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;
-#define WEFT_DESC_STR_MAX 32
-    static uint16_t desc_str[WEFT_DESC_STR_MAX];
+    static uint16_t desc_str[WEFT_USBD_DESC_STR_MAX];
 
     /* serial number is the board's unique ID */
     if (!usbd_serial_str[0])
@@ -137,7 +138,7 @@ tud_descriptor_string_cb(uint8_t index, uint16_t langid)
         if (index >= WEFT_USBD_STR_COUNT)
             return NULL;
         const char *str = usbd_desc_str[index];
-        for (len = 0; len < WEFT_DESC_STR_MAX - 1 && str[len]; ++len)
+        for (len = 0; len < WEFT_USBD_DESC_STR_MAX - 1 && str[len]; ++len)
             desc_str[1 + len] = str[len];
     }
 

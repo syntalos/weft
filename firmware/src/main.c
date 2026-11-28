@@ -151,7 +151,7 @@ wf_stream_start(WeftStreamMask mask)
     return WEFT_ERROR_NONE;
 }
 
-static WeftError
+static void
 wf_stream_stop(WeftStreamMask mask)
 {
     if (mask & WEFT_STREAM_DIGITAL) {
@@ -163,7 +163,6 @@ wf_stream_stop(WeftStreamMask mask)
         g_adc_payload_len = 0;
     }
     g_streams &= ~mask;
-    return WEFT_ERROR_NONE;
 }
 
 static void
@@ -269,12 +268,14 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
         WeftMsgStream m;
         if (!wf_take_payload(d, &m, sizeof(m)))
             return;
-        if (m.mask == 0 || (m.mask & ~WEFT_STREAM_ALL) != 0)
+        if (m.mask == 0 || (m.mask & ~WEFT_STREAM_ALL) != 0) {
             wf_send_result(d, WEFT_ERROR_BAD_VALUE);
-        else if (d->type == WEFT_MSG_STREAM_START)
+        } else if (d->type == WEFT_MSG_STREAM_START) {
             wf_send_result(d, wf_stream_start(m.mask));
-        else
-            wf_send_result(d, wf_stream_stop(m.mask));
+        } else {
+            wf_stream_stop(m.mask);
+            wf_send_result(d, WEFT_ERROR_NONE);
+        }
         return;
     }
 
