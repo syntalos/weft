@@ -5,6 +5,14 @@ target_link_libraries(test-protocol PRIVATE weft-protocol)
 set_target_properties(test-protocol PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 add_test(NAME protocol COMMAND test-protocol)
 
+# weft-adc.h is firmware code, but free of SDK dependencies
+foreach(kind adc)
+    add_executable(test-${kind}-timing test-${kind}-timing.c)
+    target_include_directories(test-${kind}-timing PRIVATE ../firmware/src)
+    set_target_properties(test-${kind}-timing PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    add_test(NAME ${kind}-timing COMMAND test-${kind}-timing)
+endforeach()
+
 find_package(Catch2 3 QUIET)
 if(NOT Catch2_FOUND)
     message(STATUS "Catch2 3 was not found, the library tests will not be built")

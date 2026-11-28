@@ -3,16 +3,14 @@
  *
  * SPDX-License-Identifier: MPL-2.0
  *
- * Unit tests for the Weft protocol codec (COBS framing, CRC-8) and the shared
- * ADC timing helper. Plain C, runs on the host; see CMakeLists.txt in this
- * directory.
+ * Unit tests for the frame codec (COBS, CRC-8).
  */
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "weft-adc.h"
 #include "weft-frame.h"
 #include "weft-protocol.h"
 
@@ -252,93 +250,6 @@ test_randomized_stream(void)
     g_checks++;
 }
 
-static void
-test_adc_timing(void)
-{
-    /* 1 kHz, 2 channels: 2000 conversions/s -> 24000 cycles -> DMA mode, exact
-     */
-    WeftAdcTiming t = weft_adc_timing_for(1000000, 2);
-    CHECK(t.valid);
-    CHECK(t.use_dma);
-    CHECK_EQ(t.div_reg, (24000u - 1u) * 256u);
-    CHECK_EQ(t.period_ns, 1000000u);
-
-    /* too fast: 4 channels at 200 kHz = 800 kS/s */
-    t = weft_adc_timing_for(5000, 4);
-    CHECK(!t.valid);
-
-    /* exactly at the limit: 500 kS/s single channel needs back-to-back conversions (divider 0) */
-    t = weft_adc_timing_for(2000, 1);
-    CHECK(t.valid);
-    CHECK(t.use_dma);
-    CHECK_EQ(t.div_reg, 0u);
-    CHECK_EQ(t.period_ns, 2000u);
-
-    /* between 96 and 97 cycles the divider skips conversions: snap to the nearest working period */
-    t = weft_adc_timing_for(2010, 1);
-    CHECK_EQ(t.div_reg, 0u);
-    CHECK_EQ(t.period_ns, 2000u);
-    t = weft_adc_timing_for(2015, 1);
-    CHECK_EQ(t.div_reg, 96u * 256u);
-    CHECK_EQ(t.period_ns, 2021u);
-    t = weft_adc_timing_for(4000, 2); /* round robin: same limit per conversion */
-    CHECK_EQ(t.div_reg, 0u);
-    CHECK_EQ(t.period_ticks, 2u * 96u * 256u);
-
-    /* slow: 20 Hz single channel -> timer mode, whole microseconds */
-    t = weft_adc_timing_for(50000000, 1);
-    CHECK(t.valid);
-    CHECK(!t.use_dma);
-    CHECK_EQ(t.period_us, 50000u);
-    CHECK_EQ(t.period_ns, 50000000u);
-
-    /* 3 channels at 1234 Hz: rounding to the 1/256-cycle divider grid */
-    t = weft_adc_timing_for(810373, 3);
-    CHECK(t.valid);
-    CHECK(t.use_dma);
-    const double cycles = (t.div_reg + 256) / 256.0;
-    const double expect_ns = cycles * 3 * 1e9 / 48e6;
-    const double diff = (double)t.period_ns - expect_ns;
-    CHECK(diff <= 1.0 && diff >= -1.0);
-    CHECK_EQ(t.period_ticks, (uint64_t)(t.div_reg + 256) * 3);
-
-    /* very long periods must not overflow period_ns */
-    t = weft_adc_timing_for(UINT32_MAX, 1);
-    CHECK(t.valid);
-    CHECK(!t.use_dma);
-    CHECK_EQ(t.period_us, WEFT_ADC_TIMER_MAX_PERIOD_US);
-    CHECK_EQ(t.period_ns, WEFT_ADC_TIMER_MAX_PERIOD_US * 1000u);
-
-    CHECK(!weft_adc_timing_for(1000, 0).valid);
-    CHECK(!weft_adc_timing_for(0, 1).valid);
-}
-
-static void
-test_adc_row_offset(void)
-{
-    /* 2023 ns requested: the ADC runs at 24859 ticks = 2023.031 ns, rounded to 2023 ns */
-    WeftAdcTiming t = weft_adc_timing_for(2023, 1);
-    CHECK(t.valid);
-    CHECK(t.use_dma);
-    CHECK_EQ(t.period_ticks, 24859u);
-    CHECK_EQ(t.period_ns, 2023u);
-    CHECK_EQ(weft_adc_row_offset_us(&t, 0), 0u);
-    CHECK_EQ(weft_adc_row_offset_us(&t, WEFT_ADC_TICKS_PER_US), 24859u);
-    /* after about an hour, multiplying the rounded period_ns would be off by 55 ms */
-    const uint64_t rows_per_hour = 1800000000ull;
-    CHECK_EQ(weft_adc_row_offset_us(&t, rows_per_hour), 3641455078ull);
-    CHECK(weft_adc_row_offset_us(&t, rows_per_hour) - rows_per_hour * t.period_ns / 1000u > 55000u);
-
-    /* timer mode: whole microseconds */
-    t = weft_adc_timing_for(50000000, 1);
-    CHECK_EQ(weft_adc_row_offset_us(&t, 7), 350000u);
-
-    /* 30 days at the fastest rate stay far from overflowing */
-    t = weft_adc_timing_for(2000, 1);
-    const uint64_t rows_per_month = 500000ull * 3600ull * 24ull * 30ull;
-    CHECK_EQ(weft_adc_row_offset_us(&t, rows_per_month), 3600000000ull * 24ull * 30ull);
-}
-
 int
 main(void)
 {
@@ -348,8 +259,6 @@ main(void)
     test_oversize_rejected();
     test_resync_after_garbage();
     test_randomized_stream();
-    test_adc_timing();
-    test_adc_row_offset();
 
     if (g_failures) {
         fprintf(stderr, "FAILED: %d of %d checks\n", g_failures, g_checks);
