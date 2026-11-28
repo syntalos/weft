@@ -7,7 +7,6 @@
 #pragma once
 
 #include "board.h"
-#include "clockfilter.h"
 #include "messages.h"
 #include "session.h"
 #include "transport.h"

@@ -67,14 +67,9 @@ public:
             m_next.onReply(r);
     }
 
-    void onClockSample(const ClockSample &sample) override
+    void onPingExchange(const ClockSample &sample, bool accepted) override
     {
-        m_next.onClockSample(sample);
-    }
-
-    void onPingExchange(int64_t rttUs, bool accepted) override
-    {
-        m_next.onPingExchange(rttUs, accepted);
+        m_next.onPingExchange(sample, accepted);
     }
 
     void onDeviceLog(LogLevel level, std::string_view text) override
@@ -326,10 +321,9 @@ Result<void> Board::configure(const BoardConfig &config)
 
 Result<unsigned> Board::calibrateClock(unsigned exchanges)
 {
-    const auto &filter = d->session.clockFilter();
     unsigned accepted = 0;
     for (unsigned i = 0; i < exchanges; i++) {
-        const size_t acceptedBefore = filter.acceptedCount();
+        const size_t acceptedBefore = d->session.clockStatus().accepted;
         const auto id = d->session.sendPing();
         if (!id)
             return std::unexpected(id.error());
@@ -342,14 +336,14 @@ Result<unsigned> Board::calibrateClock(unsigned exchanges)
         d->session.cancel(*id);
         if (!done)
             return std::unexpected(done.error());
-        if (filter.acceptedCount() > acceptedBefore)
+        if (d->session.clockStatus().accepted > acceptedBefore)
             accepted++;
 
         // sleep to spread the pings over the 1 ms USB frame, whole-millisecond read() timeouts are too coarse for that
         std::this_thread::sleep_for(PING_SPACING_MIN + detail::pingPhase(i));
     }
 
-    if (!filter.hasEstimate())
+    if (!d->session.clockStatus().hasEstimate)
         return std::unexpected(makeError(
             ErrorKind::Timeout,
             std::format("Unable to estimate the board's clock: {} of {} pings passed", accepted, exchanges)));

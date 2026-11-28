@@ -8,21 +8,15 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <vector>
 
-namespace weft
+#include "weft/session.h"
+
+namespace weft::detail
 {
 
-/**
- * One accepted ping/pong exchange.
- */
-struct ClockSample {
-    int64_t hostMidUs{0}; ///< (t1 + t4) / 2
-    int64_t devMidUs{0};  ///< (t_rx + t_tx) / 2
-    int64_t rttUs{0};     ///< round trip without the device turnaround
-    int64_t offsetUs{0};  ///< devMidUs - hostMidUs
-};
+/** Compute the ClockSample of one ping exchange from its host send/receive and device receive/transmit times. */
+ClockSample clockSampleOf(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, int64_t tTxDevUs);
 
 /**
  * NTP-style filter for ping/pong exchanges.
@@ -35,9 +29,6 @@ struct ClockSample {
  * The median offset of the accepted exchanges is a robust estimate of the device clock
  * relative to the host clock. Host times are opaque, they only have to come from the
  * same clock.
- *
- * Session runs every PONG through its own filter; this class is public so programs can
- * evaluate exchanges they made themselves, and for testing.
  */
 class ClockFilter
 {
@@ -46,11 +37,8 @@ public:
 
     void reset();
 
-    /**
-     * Evaluate one exchange.
-     * @return The sample if it passed the congestion filter, or nothing if it was rejected.
-     */
-    std::optional<ClockSample> addExchange(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, int64_t tTxDevUs);
+    /** Evaluate one exchange; false if it was rejected (congested or impossible round trip). */
+    bool add(const ClockSample &sample);
 
     /** True once enough exchanges were accepted for offsetUs() to be meaningful. */
     bool hasEstimate() const;
@@ -58,7 +46,9 @@ public:
     /** Median offset (device time minus host time) of the accepted window. */
     int64_t offsetUs() const;
 
+    /** Best recent round trip, the reference for rejecting exchanges. -1 before the first exchange. */
     int64_t minRttUs() const;
+
     size_t acceptedCount() const;
     size_t rejectedCount() const;
 
@@ -73,4 +63,4 @@ private:
     size_t m_rejected{0};
 };
 
-} // namespace weft
+} // namespace weft::detail

@@ -368,32 +368,33 @@ TEST_CASE_METHOD(Fixture, "Replies nobody waits for are counted")
 TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
 {
     CHECK_FALSE(session.deviceToHostUs(0).has_value());
+    CHECK_FALSE(session.clockStatus().hasEstimate);
     for (int i = 0; i < 10; i++) {
         // 75 µs on the way to the board, 75 µs back
         REQUIRE(session.sendPing());
         clock.advance(75);
-        board.receive(session.pendingOutput());
-        session.consumeOutput(session.pendingOutput().size());
+        transmit(session, board);
         clock.advance(75);
         deliver();
         clock.advance(10000);
     }
-    CHECK(handler.clockSamples.size() == 10);
     REQUIRE(handler.pingExchanges.size() == 10);
-    // 150 µs on the wire, minus the 2 µs the board took to answer
-    CHECK(handler.pingExchanges[0] == std::pair<int64_t, bool>{148, true});
+    const auto &first = handler.pingExchanges[0];
+    CHECK(first.accepted);
+    CHECK(first.sample.rttUs == 150);
+    CHECK(first.sample.offsetUs == FakeBoard::DEVICE_OFFSET_US);
     // PONGs are only reported via onPingExchange()
     CHECK(handler.replies.empty());
     CHECK(session.requestsInFlight() == 0);
 
-    // the board's clock runs 5 s ahead; one-way delays are symmetric here
-    const auto &filter = session.clockFilter();
-    REQUIRE(filter.hasEstimate());
-    CHECK(std::abs(filter.offsetUs() - 5'000'000) <= 2);
-    const auto host = session.deviceToHostUs(board.deviceNowUs());
-    REQUIRE(host.has_value());
-    CHECK(std::abs(*host - clock.now) <= 2);
-    CHECK(session.hostToDeviceUs(*host) == board.deviceNowUs());
+    const auto status = session.clockStatus();
+    REQUIRE(status.hasEstimate);
+    CHECK(status.offsetUs == FakeBoard::DEVICE_OFFSET_US);
+    CHECK(status.bestRttUs == 150);
+    CHECK(status.accepted == 10);
+    CHECK(status.rejected == 0);
+    CHECK(session.deviceToHostUs(board.deviceNowUs()) == clock.now);
+    CHECK(session.hostToDeviceUs(clock.now) == board.deviceNowUs());
 }
 
 TEST_CASE("service() sends pings spread over the USB frame")

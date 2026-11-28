@@ -209,11 +209,13 @@ TEST_CASE_METHOD(Fixture, "calibrateClock() estimates the device clock offset")
     REQUIRE(board.connect());
     const auto accepted = board.calibrateClock(16);
     REQUIRE(accepted.has_value());
-    CHECK(*accepted >= 13); // the first three seed the filter, everything else should pass
-    const auto &filter = board.session().clockFilter();
-    REQUIRE(filter.hasEstimate());
-    CHECK(std::abs(filter.offsetUs() - 5'000'000) <= 2);
-    CHECK(handler.clockSamples.size() == *accepted);
+    CHECK(*accepted == 16); // constant latency, nothing is congested
+
+    const auto status = board.session().clockStatus();
+    REQUIRE(status.hasEstimate);
+    CHECK(status.offsetUs == FakeBoard::DEVICE_OFFSET_US);
+    CHECK(status.rejected == 0);
+    CHECK(handler.pingExchanges.size() == 16);
     CHECK(board.session().requestsInFlight() == 0);
 }
 

@@ -47,7 +47,12 @@ struct FakeClock {
 class FakeBoard
 {
 public:
-    explicit FakeBoard(FakeClock &clock, int64_t deviceOffsetUs = 5'000'000);
+    /// device clock minus host clock
+    static constexpr int64_t DEVICE_OFFSET_US = 5'000'000;
+    /// time the board takes to answer a ping
+    static constexpr int64_t PONG_TURNAROUND_US = 2;
+
+    explicit FakeBoard(FakeClock &clock);
 
     struct Request {
         uint8_t type;
@@ -110,7 +115,6 @@ private:
     uint8_t checkOutput(uint8_t pin, uint8_t mode) const;
 
     FakeClock &m_clock;
-    int64_t m_offset;
     WeftDecoder m_dec;
     std::deque<std::byte> m_out;
     uint8_t m_txSeq{0};
@@ -157,20 +161,23 @@ public:
         std::vector<uint64_t> rowTimes;
     };
 
+    struct Exchange {
+        weft::ClockSample sample;
+        bool accepted;
+    };
+
     std::vector<weft::DigitalEvent> events;
     std::vector<Block> blocks;
     std::vector<uint32_t> overflows;
     std::vector<weft::Reply> replies;
-    std::vector<weft::ClockSample> clockSamples;
-    std::vector<std::pair<int64_t, bool>> pingExchanges;
+    std::vector<Exchange> pingExchanges;
     std::vector<std::pair<weft::LogLevel, std::string>> logs;
 
     void onDigitalEvent(const weft::DigitalEvent &event) override;
     void onAdcBlock(const weft::AdcBlock &block) override;
     void onEventOverflow(uint32_t lostCount) override;
     void onReply(const weft::Reply &reply) override;
-    void onClockSample(const weft::ClockSample &sample) override;
-    void onPingExchange(int64_t rttUs, bool accepted) override;
+    void onPingExchange(const weft::ClockSample &sample, bool accepted) override;
     void onDeviceLog(weft::LogLevel level, std::string_view text) override;
 };
 

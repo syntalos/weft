@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
-#include "weft/clockfilter.h"
+#include "clockfilter-private.h"
 
 #include <algorithm>
 
-namespace weft
+namespace weft::detail
 {
 
 // exchanges slower than this are always considered congested
@@ -20,6 +20,18 @@ static constexpr int64_t RTT_SLACK_ABS_US = 150;
 static constexpr int64_t MIN_RTT_DECAY_US = 2;
 // the first exchanges skip the slack check to seed the estimate, hasEstimate() needs this many
 static constexpr size_t SEED_SAMPLES = 3;
+
+ClockSample clockSampleOf(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, int64_t tTxDevUs)
+{
+    const int64_t turnaround = tTxDevUs - tRxDevUs;
+    ClockSample s;
+    s.hostMidUs = t1HostUs + (t4HostUs - t1HostUs) / 2;
+    s.devMidUs = tRxDevUs + turnaround / 2;
+    // a board that sends before it received produces nonsense, which the filter rejects
+    s.rttUs = turnaround < 0 ? -1 : (t4HostUs - t1HostUs) - turnaround;
+    s.offsetUs = s.devMidUs - s.hostMidUs;
+    return s;
+}
 
 ClockFilter::ClockFilter(size_t windowSize)
     : m_window(windowSize < 4 ? 4 : windowSize)
@@ -38,17 +50,12 @@ void ClockFilter::reset()
     m_rejected = 0;
 }
 
-std::optional<ClockSample> ClockFilter::addExchange(
-    int64_t t1HostUs,
-    int64_t t4HostUs,
-    int64_t tRxDevUs,
-    int64_t tTxDevUs)
+bool ClockFilter::add(const ClockSample &sample)
 {
-    const int64_t turnaround = tTxDevUs - tRxDevUs;
-    const int64_t rtt = (t4HostUs - t1HostUs) - turnaround;
-    if (rtt < 0 || turnaround < 0 || rtt > MAX_ACCEPTABLE_RTT_US) {
+    const int64_t rtt = sample.rttUs;
+    if (rtt < 0 || rtt > MAX_ACCEPTABLE_RTT_US) {
         m_rejected++;
-        return std::nullopt;
+        return false;
     }
 
     if (m_minRtt < 0)
@@ -60,20 +67,14 @@ std::optional<ClockSample> ClockFilter::addExchange(
         const int64_t limit = std::max(m_minRtt + m_minRtt / 2, m_minRtt + RTT_SLACK_ABS_US);
         if (rtt > limit) {
             m_rejected++;
-            return std::nullopt;
+            return false;
         }
     }
 
-    ClockSample s;
-    s.hostMidUs = t1HostUs + (t4HostUs - t1HostUs) / 2;
-    s.devMidUs = tRxDevUs + turnaround / 2;
-    s.rttUs = rtt;
-    s.offsetUs = s.devMidUs - s.hostMidUs;
-
     if (m_offsets.size() < m_window)
-        m_offsets.push_back(s.offsetUs);
+        m_offsets.push_back(sample.offsetUs);
     else
-        m_offsets[m_next] = s.offsetUs;
+        m_offsets[m_next] = sample.offsetUs;
     m_next = (m_next + 1) % m_window;
     m_accepted++;
 
@@ -88,8 +89,7 @@ std::optional<ClockSample> ClockFilter::addExchange(
             m_scratch.begin() + static_cast<std::ptrdiff_t>(mid));
         m_median = (lower + m_median) / 2;
     }
-
-    return s;
+    return true;
 }
 
 bool ClockFilter::hasEstimate() const
@@ -117,4 +117,4 @@ size_t ClockFilter::rejectedCount() const
     return m_rejected;
 }
 
-} // namespace weft
+} // namespace weft::detail

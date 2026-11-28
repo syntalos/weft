@@ -16,6 +16,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "clockfilter-private.h"
 #include "messages-private.h"
 #include "weft-private.h"
 #include "weft-adc.h"
@@ -56,9 +57,7 @@ void SessionHandler::onEventOverflow(uint32_t) {}
 
 void SessionHandler::onReply(const Reply &) {}
 
-void SessionHandler::onClockSample(const ClockSample &) {}
-
-void SessionHandler::onPingExchange(int64_t, bool) {}
+void SessionHandler::onPingExchange(const ClockSample &, bool) {}
 
 void SessionHandler::onDeviceLog(LogLevel, std::string_view) {}
 
@@ -244,7 +243,7 @@ public:
     }
 
     SessionOptions opts;
-    ClockFilter clock;
+    detail::ClockFilter clock;
     WeftDecoder dec;
 
     std::vector<std::byte> out;
@@ -420,16 +419,14 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
             break;
         if (takePending(seq, WEFT_MSG_PING))
             release(seq);
-        // the echoed host time makes every PONG usable, even a late one; the filter judges it
-        const auto sample = clock.addExchange(
+        // PONG echoes the host send time, so even a late one (cancelled or timed out) is a valid exchange
+        const auto sample = detail::clockSampleOf(
             static_cast<int64_t>(m.t1_host_us),
             rxHostUs,
             static_cast<int64_t>(m.t_rx_us),
             static_cast<int64_t>(m.t_tx_us));
-        if (sample.has_value())
-            handler.onClockSample(*sample);
-        const int64_t turnaround = static_cast<int64_t>(m.t_tx_us - m.t_rx_us);
-        handler.onPingExchange(rxHostUs - static_cast<int64_t>(m.t1_host_us) - turnaround, sample.has_value());
+        const bool accepted = clock.add(sample);
+        handler.onPingExchange(sample, accepted);
         return;
     }
 
@@ -693,9 +690,17 @@ int64_t Session::hostNowUs() const
     return d->opts.hostClock();
 }
 
-const ClockFilter &Session::clockFilter() const
+ClockStatus Session::clockStatus() const
 {
-    return d->clock;
+    const auto &c = d->clock;
+    ClockStatus status;
+    status.hasEstimate = c.hasEstimate();
+    if (status.hasEstimate)
+        status.offsetUs = c.offsetUs();
+    status.bestRttUs = c.minRttUs();
+    status.accepted = c.acceptedCount();
+    status.rejected = c.rejectedCount();
+    return status;
 }
 
 std::optional<int64_t> Session::deviceToHostUs(uint64_t tDevUs) const

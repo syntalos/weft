@@ -15,7 +15,6 @@
 #include <span>
 #include <string_view>
 
-#include "clockfilter.h"
 #include "messages.h"
 #include "types.h"
 
@@ -58,6 +57,27 @@ struct SessionStats {
 };
 
 /**
+ * One ping exchange. Host times are Session::hostNowUs(), device times the board's clock.
+ */
+struct ClockSample {
+    int64_t hostMidUs{0}; ///< midpoint of the host send and receive time
+    int64_t devMidUs{0};  ///< midpoint of the device receive and transmit time
+    int64_t rttUs{0};     ///< round trip without the time the board took to answer, -1 if impossible
+    int64_t offsetUs{0};  ///< devMidUs - hostMidUs
+};
+
+/**
+ * What the session knows about the board's clock.
+ */
+struct ClockStatus {
+    bool hasEstimate{false}; ///< enough exchanges were accepted to convert timestamps
+    int64_t offsetUs{0};     ///< device time minus host time, right now
+    int64_t bestRttUs{-1};   ///< the best recent round trip, -1 before the first exchange
+    size_t accepted{0};
+    size_t rejected{0}; ///< exchanges with a congested or impossible round trip
+};
+
+/**
  * Receives what Session decodes. All methods do nothing by default.
  *
  * They are called from within Session::receive() and Session::service(), on the thread that
@@ -78,11 +98,11 @@ public:
     /** A request sent with Session::send() was answered, rejected or timed out. */
     virtual void onReply(const Reply &reply);
 
-    /** A ping exchange passed the congestion filter. */
-    virtual void onClockSample(const ClockSample &sample);
-
-    /** Any ping exchange, accepted by the filter or not, e.g. for link statistics. */
-    virtual void onPingExchange(int64_t rttUs, bool accepted);
+    /**
+     * A ping was answered. @p accepted is false if its round trip was congested or impossible,
+     * the clock estimate only uses accepted exchanges.
+     */
+    virtual void onPingExchange(const ClockSample &sample, bool accepted);
 
     virtual void onDeviceLog(LogLevel level, std::string_view text);
 };
@@ -179,12 +199,15 @@ public:
     /** Current host time, from the configured host clock. */
     int64_t hostNowUs() const;
 
-    const ClockFilter &clockFilter() const;
+    ClockStatus clockStatus() const;
 
-    /** Convert a device timestamp to host time, once the clock offset is known. */
+    /** Convert a device timestamp to host time. Returns nullopt until clockStatus() has an estimate. */
     std::optional<int64_t> deviceToHostUs(uint64_t tDevUs) const;
 
-    /** Convert a host time to device time, e.g. to schedule an action with execAtUs. */
+    /**
+     * Convert a host time to device time, e.g. to schedule an action with execAtUs.
+     * Returns nullopt until clockStatus() has an estimate, and for times before the board booted.
+     */
     std::optional<uint64_t> hostToDeviceUs(int64_t hostUs) const;
 
     /** What the board reported in the last IDENT reply this session received. */

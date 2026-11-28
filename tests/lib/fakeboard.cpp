@@ -13,9 +13,8 @@
 
 #include "weft-adc.h"
 
-FakeBoard::FakeBoard(FakeClock &clock, int64_t deviceOffsetUs)
-    : m_clock(clock),
-      m_offset(deviceOffsetUs)
+FakeBoard::FakeBoard(FakeClock &clock)
+    : m_clock(clock)
 {
     weft_decoder_init(&m_dec);
 
@@ -84,7 +83,7 @@ size_t FakeBoard::firstFrameSize() const
 
 uint64_t FakeBoard::deviceNowUs() const
 {
-    return static_cast<uint64_t>(m_clock.now + m_offset);
+    return static_cast<uint64_t>(m_clock.now + DEVICE_OFFSET_US);
 }
 
 bool FakeBoard::level(uint8_t pin)
@@ -367,7 +366,8 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
         WeftMsgPong pong{};
         pong.t1_host_us = ping.t1_host_us;
         pong.t_rx_us = deviceNowUs();
-        pong.t_tx_us = deviceNowUs() + 2;
+        m_clock.advance(PONG_TURNAROUND_US);
+        pong.t_tx_us = deviceNowUs();
         emit(WEFT_MSG_PONG, seq, &pong, sizeof(pong));
         return;
     }
@@ -468,14 +468,9 @@ void RecordingHandler::onReply(const weft::Reply &reply)
     replies.push_back(reply);
 }
 
-void RecordingHandler::onClockSample(const weft::ClockSample &sample)
+void RecordingHandler::onPingExchange(const weft::ClockSample &sample, bool accepted)
 {
-    clockSamples.push_back(sample);
-}
-
-void RecordingHandler::onPingExchange(int64_t rttUs, bool accepted)
-{
-    pingExchanges.emplace_back(rttUs, accepted);
+    pingExchanges.push_back({sample, accepted});
 }
 
 void RecordingHandler::onDeviceLog(weft::LogLevel level, std::string_view text)
