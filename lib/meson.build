@@ -1,4 +1,4 @@
-# libweft, see CMakeLists.txt next to this file for the CMake variant
+# libweft, keep the source list in sync with CMakeLists.txt
 
 weft_inc = include_directories('include')
 

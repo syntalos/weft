@@ -1,12 +1,8 @@
 # Weft: firmware for Raspberry Pi Pico boards, the host library libweft and Weft Workbench.
 #
-# A default build makes everything. CMake uses one toolchain per build tree, so the firmware,
-# which needs the ARM cross-compiler, is built as a separate project for each board in
-# FIRMWARE_BOARDS: this very file, configured with FIRMWARE_BOARD set.
-#
-# That firmware mode can also be used directly, e.g. as a second CLion profile, so that IDEs
-# know how the firmware sources are compiled:
-#   cmake -B build-pico2 -DFIRMWARE_BOARD=pico2
+# CMake allows only one toolchain per build tree, so each firmware image is built by running
+# this file again as an external project with FIRMWARE_BOARD set. That mode works on its own
+# too, e.g. for IDEs: cmake --preset firmware-pico2
 cmake_minimum_required(VERSION 3.21)
 
 set(WEFT_VERSION 0.1.0)
@@ -47,6 +43,9 @@ if(SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Wall -Wextra)
+endif()
 
 add_subdirectory(lib)
 if(GUI)
@@ -64,9 +63,7 @@ if(FIRMWARE)
             "to download it, or configure with -DFIRMWARE=OFF.")
     endif()
 
-    # Every firmware build runs a build tool of its own, which would otherwise start as many jobs as
-    # there are CPU cores, next to the jobs of this build. So they run one after another (in the
-    # console pool, which also shows their output) and with a bounded number of jobs.
+    # firmware builds run one at a time in Ninja's console pool, each with FIRMWARE_BUILD_JOBS jobs
     set(FIRMWARE_BUILD_JOBS 4 CACHE STRING "Parallel jobs of each firmware build")
 
     include(ExternalProject)

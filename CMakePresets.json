@@ -17,7 +17,7 @@
             "displayName": "Firmware for Pico 2",
             "description": "Only the firmware, for the Pico 2; lets IDEs resolve the firmware sources",
             "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build/firmware-pico2",
+            "binaryDir": "${sourceDir}/build/fw-pico2",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
                 "FIRMWARE_BOARD": "pico2"
@@ -27,5 +27,8 @@
     "buildPresets": [
         {"name": "dev", "configurePreset": "dev"},
         {"name": "firmware-pico2", "configurePreset": "firmware-pico2"}
+    ],
+    "testPresets": [
+        {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}}
     ]
 }

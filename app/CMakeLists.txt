@@ -32,9 +32,6 @@ target_link_libraries(weft-workbench PRIVATE
     Qt6::SerialPort
     Qt6::Widgets
 )
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(weft-workbench PRIVATE -Wall -Wextra)
-endif()
 
 install(TARGETS weft-workbench
     BUNDLE DESTINATION .
