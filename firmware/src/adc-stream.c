@@ -123,9 +123,8 @@ wf_dma_mode_start(void)
     dma_channel_start(g_dma_ch[0]);
     const uint64_t start = time_us_64();
     adc_run(true);
-    /* the first conversion completes one divider period after start */
-    const uint32_t conv_ticks = g_timing.div_reg + 256u;
-    g_t0_us = start + (conv_ticks + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US;
+    /* the first conversion completes one conversion period after start */
+    g_t0_us = start + weft_adc_ticks_to_us(g_timing.period_ticks / g_nchan);
 }
 
 static void

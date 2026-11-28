@@ -48,6 +48,9 @@ test_adc_timing(void)
     CHECK(t.use_dma);
     CHECK_EQ(t.div_reg, 0u);
     CHECK_EQ(t.period_ns, 2000u);
+    /* divider 0 is still 96 cycles (2 µs) per conversion */
+    CHECK_EQ(t.period_ticks, 96u * WEFT_ADC_TICKS_PER_CYCLE);
+    CHECK_EQ(weft_adc_ticks_to_us(t.period_ticks), 2u);
 
     /* between 96 and 97 cycles the divider skips conversions, so weft_adc_timing_for() snaps to the nearer one */
     t = weft_adc_timing_for(2010, 1);
