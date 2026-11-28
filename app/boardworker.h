@@ -114,7 +114,6 @@ private:
     // weft::SessionHandler
     void onDigitalEvent(const weft::DigitalEvent &event) override;
     void onAdcBlock(const weft::AdcBlock &block) override;
-    void onEventOverflow(uint32_t lostCount) override;
     void onReply(const weft::Reply &reply) override;
     void onPingExchange(const weft::ClockSample &sample, bool accepted) override;
     void onDeviceLog(weft::LogLevel level, std::string_view text) override;
@@ -134,6 +133,10 @@ private:
     QList<int> m_rttRejected = QList<int>(LinkStats::RTT_BINS, 0);
     QElapsedTimer m_rateClock;
     size_t m_rowsSinceStats{0};
+    // losses reported to the user so far
+    uint64_t m_reportedDroppedBlocks{0};
+    uint64_t m_reportedLostEvents{0};
+    bool m_droppedCountSaturated{false}; ///< an AdcBlock::droppedBefore hit its maximum since the last report
 
     std::optional<LoopbackRun> m_loopback;
 };

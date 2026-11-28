@@ -8,6 +8,7 @@
 
 #include <QTimer>
 #include <algorithm>
+#include <limits>
 #include <thread>
 
 #include "plotutils.h"
@@ -323,6 +324,22 @@ void BoardWorker::publishStats()
     stats.adcRowRate = elapsedMs > 0 ? static_cast<double>(m_rowsSinceStats) * 1000.0 / elapsedMs : 0;
     m_rowsSinceStats = 0;
     emit linkStats(stats);
+
+    // report losses once per stats interval, so an overloaded link does not flood the log
+    if (stats.session.droppedAdcBlocks > m_reportedDroppedBlocks) {
+        const auto dropped = stats.session.droppedAdcBlocks - m_reportedDroppedBlocks;
+        const QString count = m_droppedCountSaturated ? tr("at least %1").arg(dropped) : QString::number(dropped);
+        emit message(tr("The board dropped %1 block(s) of analog data.").arg(count), true);
+        m_reportedDroppedBlocks = stats.session.droppedAdcBlocks;
+        m_droppedCountSaturated = false;
+    }
+    if (stats.session.lostDigitalEvents > m_reportedLostEvents) {
+        emit message(
+            tr("The board lost %1 digital event(s): the inputs change faster than USB can carry.")
+                .arg(stats.session.lostDigitalEvents - m_reportedLostEvents),
+            true);
+        m_reportedLostEvents = stats.session.lostDigitalEvents;
+    }
 }
 
 void BoardWorker::flushBatches()
@@ -342,6 +359,9 @@ void BoardWorker::resetCounters()
     m_rttAccepted.fill(0);
     m_rttRejected.fill(0);
     m_rowsSinceStats = 0;
+    m_reportedDroppedBlocks = 0;
+    m_reportedLostEvents = 0;
+    m_droppedCountSaturated = false;
 }
 
 void BoardWorker::onDigitalEvent(const weft::DigitalEvent &event)
@@ -376,15 +396,9 @@ void BoardWorker::onAdcBlock(const weft::AdcBlock &block)
     }
     m_rowsSinceStats += block.rowCount;
 
-    if (block.droppedBefore > 0)
-        emit message(tr("The board dropped %1 block(s) of analog data.").arg(block.droppedBefore), true);
-}
-
-void BoardWorker::onEventOverflow(uint32_t lostCount)
-{
-    emit message(
-        tr("The board lost %1 digital event(s): the inputs change faster than USB can carry.").arg(lostCount),
-        true);
+    // droppedBefore stops at its maximum, publishStats() then reports the count as a lower bound
+    if (block.droppedBefore == std::numeric_limits<uint16_t>::max())
+        m_droppedCountSaturated = true;
 }
 
 void BoardWorker::onReply(const weft::Reply &reply)
