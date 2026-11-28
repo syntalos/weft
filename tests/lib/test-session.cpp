@@ -141,6 +141,20 @@ TEST_CASE_METHOD(Fixture, "Read requests return values")
     CHECK(analog->value == 1234);
 }
 
+TEST_CASE_METHOD(Fixture, "A plain ACK for a request that needs data is a bad reply")
+{
+    board.silent = true;
+    const auto id = session.send(weft::CmdReadDigital{.pin = 8});
+    REQUIRE(id.has_value());
+    transmit(session, board);
+    const WeftMsgAck ack{WEFT_MSG_READ_DIGITAL_ONCE};
+    board.emit(WEFT_MSG_ACK, static_cast<uint8_t>(*id), &ack, sizeof(ack));
+    deliver();
+
+    REQUIRE_FALSE(lastReply().result.has_value());
+    CHECK(lastReply().result.error().kind == weft::ErrorKind::BadReply);
+}
+
 TEST_CASE_METHOD(Fixture, "Digital pulses restore the previous level")
 {
     REQUIRE(session.send(weft::CmdSetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut}));
@@ -640,6 +654,19 @@ TEST_CASE_METHOD(Fixture, "SET_ADC is answered with the board's timing")
         CHECK(lastReply().result.error().deviceError == weft::DeviceError::BadRate);
     }
 
+    SECTION("an ACK without the timing is a bad reply")
+    {
+        board.silent = true;
+        const auto id = session.send(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 1000000});
+        REQUIRE(id.has_value());
+        transmit(session, board);
+        const WeftMsgAck ack{WEFT_MSG_SET_ADC};
+        board.emit(WEFT_MSG_ACK, static_cast<uint8_t>(*id), &ack, sizeof(ack));
+        deliver();
+        REQUIRE_FALSE(lastReply().result.has_value());
+        CHECK(lastReply().result.error().kind == weft::ErrorKind::BadReply);
+    }
+
     SECTION("a timing without a tick unit is malformed")
     {
         board.silent = true;
@@ -688,6 +715,19 @@ TEST_CASE_METHOD(Fixture, "PWM frequency changes are answered with the board's t
         roundTrip();
         REQUIRE_FALSE(lastReply().result.has_value());
         CHECK(lastReply().result.error().deviceError == weft::DeviceError::BadValue);
+    }
+
+    SECTION("an ACK without the timing is a bad reply")
+    {
+        board.silent = true;
+        const auto id = session.send(weft::CmdWritePwm{.pin = 12, .duty = 1, .freqHz = 2000});
+        REQUIRE(id.has_value());
+        transmit(session, board);
+        const WeftMsgAck ack{WEFT_MSG_WRITE_PWM};
+        board.emit(WEFT_MSG_ACK, static_cast<uint8_t>(*id), &ack, sizeof(ack));
+        deliver();
+        REQUIRE_FALSE(lastReply().result.has_value());
+        CHECK(lastReply().result.error().kind == weft::ErrorKind::BadReply);
     }
 
     SECTION("a timing for a request that changes no frequency is not taken")

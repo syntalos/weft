@@ -229,6 +229,14 @@ bool repliesWithPwmTiming(const Command &command)
     return false;
 }
 
+/// requests that are answered with data, never with a plain ACK
+bool repliesWithData(const Command &command)
+{
+    const auto type = detail::wireTypeOf(command);
+    return type == WEFT_MSG_IDENT_REQ || type == WEFT_MSG_READ_ANALOG_ONCE || type == WEFT_MSG_READ_DIGITAL_ONCE
+           || type == WEFT_MSG_SET_ADC || repliesWithPwmTiming(command);
+}
+
 /// ADC configuration the board accepted
 struct AdcConfig {
     AdcTiming timing;
@@ -518,7 +526,17 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         if (!readPayload(payload, len, m))
             break;
         const auto request = static_cast<WeftMsgType>(m.req_type);
-        if (takePending(seq, request))
+        const auto *req = takePending(seq, request);
+        if (req == nullptr)
+            return;
+        if (repliesWithData(req->command))
+            finish(
+                seq,
+                handler,
+                std::unexpected(makeError(
+                    ErrorKind::BadReply,
+                    std::format("The board answered {} without data", detail::wireName(request)))));
+        else
             finish(seq, handler, Ack{});
         return;
     }
