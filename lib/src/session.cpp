@@ -11,7 +11,10 @@
 #include <bit>
 #include <cstring>
 #include <format>
+#include <type_traits>
+#include <utility>
 
+#include "messages-private.h"
 #include "weft-private.h"
 #include "weft-adc.h"
 #include "weft-frame.h"
@@ -51,7 +54,7 @@ constexpr size_t OUTPUT_COMPACT_THRESHOLD = 4096;
 
 /// a request payload, ready for framing
 struct EncodedRequest {
-    MessageType type{MessageType::None};
+    WeftMsgType type{WEFT_MSG_NONE};
     std::array<uint8_t, 16> payload{};
     uint16_t len{0};
 
@@ -72,16 +75,9 @@ bool isInputMode(PinMode mode)
 EncodedRequest encode(const Command &command)
 {
     EncodedRequest e;
-    e.type = messageTypeOf(command);
+    e.type = detail::wireTypeOf(command);
     std::visit(
         Overloaded{
-            [&](const CmdIdentify &) {},
-            [&](const CmdReset &) {
-                e.set(WeftMsgReset{WEFT_RESET_MAGIC});
-            },
-            [&](const CmdRebootBootsel &) {
-                e.set(WeftMsgReset{WEFT_RESET_MAGIC});
-            },
             [&](const CmdSetPinMode &c) {
                 WeftMsgSetPinMode m{};
                 m.pin = c.pin;
@@ -140,11 +136,14 @@ EncodedRequest encode(const Command &command)
             [&](const CmdReadDigital &c) {
                 e.set(WeftMsgReadDigitalOnce{c.pin});
             },
-            [&](const CmdStartStreams &c) {
-                e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
-            },
-            [&](const CmdStopStreams &c) {
-                e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
+            [&](const auto &c) {
+                using T = std::remove_cvref_t<decltype(c)>;
+                if constexpr (requires { c.streams; })
+                    e.set(WeftMsgStream{static_cast<uint8_t>(c.streams)});
+                else if constexpr (std::is_same_v<T, CmdReset> || std::is_same_v<T, CmdRebootBootsel>)
+                    e.set(WeftMsgReset{WEFT_RESET_MAGIC});
+                else
+                    static_assert(std::is_same_v<T, CmdIdentify>, "every command needs an encoding");
             },
         },
         command);
@@ -184,23 +183,28 @@ BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
     return info;
 }
 
-std::string rejectionText(MessageType request, uint8_t code)
+std::string rejectionReason(uint8_t code)
 {
-    const auto error = static_cast<DeviceError>(code);
-    if (code > static_cast<uint8_t>(DeviceError::BadValue))
-        return std::format("{} rejected: error {}", toString(request), code);
-    return std::format("{} rejected: {}", toString(request), toString(error));
+    if (code > WEFT_ERROR_LAST)
+        return std::format("error {}", code);
+    return std::string(toString(static_cast<DeviceError>(code)));
 }
 
 struct PendingRequest {
     bool active{false};
-    MessageType type{MessageType::None};
+    WeftMsgType type{WEFT_MSG_NONE};
+    Command command{}; // unused for pings
     uint64_t tag{0};
     int64_t sentUs{0};
 
     // SET_ADC: what the board will use once it accepts the request
     std::optional<AdcTiming> adcTiming;
     uint16_t adcMask{0};
+
+    std::string describe() const
+    {
+        return type == WEFT_MSG_PING ? detail::wireName(type) : toString(command);
+    }
 };
 
 } // namespace
@@ -287,8 +291,8 @@ public:
         return static_cast<RequestId>(seq);
     }
 
-    /// the request a reply answers, if it is still waiting for one
-    PendingRequest *match(uint8_t seq, MessageType request)
+    /// the waiting request @p seq of type @p request, nullptr if none (the reply then counts as unmatched)
+    PendingRequest *takePending(uint8_t seq, WeftMsgType request)
     {
         auto &req = pending[seq];
         if (!req.active || req.type != request) {
@@ -300,23 +304,23 @@ public:
 
     void finish(uint8_t seq, SessionHandler &handler, Result<ReplyValue> result)
     {
-        const PendingRequest req = pending[seq];
-        release(seq);
+        PendingRequest req = std::exchange(pending[seq], PendingRequest{});
+        inFlight--;
 
-        if (result.has_value() && req.type == MessageType::SetAdc) {
+        if (result.has_value() && req.type == WEFT_MSG_SET_ADC) {
             adcTiming = req.adcTiming;
             adcMask = req.adcMask;
-        } else if (result.has_value() && req.type == MessageType::Reset) {
+        } else if (result.has_value() && req.type == WEFT_MSG_RESET) {
             adcTiming.reset();
             adcMask = 0;
         }
-        if (req.type == MessageType::Ping)
+        if (req.type == WEFT_MSG_PING)
             return;
 
         handler.onReply(
             Reply{
                 .id = static_cast<RequestId>(seq),
-                .request = req.type,
+                .command = std::move(req.command),
                 .tag = req.tag,
                 .result = std::move(result),
             });
@@ -328,17 +332,18 @@ public:
 void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
 {
     stats.framesReceived++;
-    const auto type = static_cast<MessageType>(dec.type);
+    const auto type = static_cast<WeftMsgType>(dec.type);
     const uint8_t seq = dec.seq;
     const uint8_t *payload = dec.payload;
     const uint16_t len = dec.len;
 
+    // cases return once the message is handled, a break means it was malformed
     switch (type) {
-    case MessageType::Pong: {
+    case WEFT_MSG_PONG: {
         WeftMsgPong m;
         if (!readPayload(payload, len, m))
             break;
-        if (match(seq, MessageType::Ping))
+        if (takePending(seq, WEFT_MSG_PING))
             release(seq);
         // the echoed host time makes every PONG usable, even a late one; the filter judges it
         const auto sample = clock.addExchange(
@@ -353,7 +358,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         return;
     }
 
-    case MessageType::DigitalEvent: {
+    case WEFT_MSG_DIGITAL_EVENT: {
         WeftMsgDigitalEvent m;
         if (!readPayload(payload, len, m))
             break;
@@ -369,7 +374,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         return;
     }
 
-    case MessageType::AdcBlock: {
+    case WEFT_MSG_ADC_BLOCK: {
         WeftMsgAdcBlockHdr h;
         if (!readPayload(payload, len, h))
             break;
@@ -395,7 +400,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         return;
     }
 
-    case MessageType::EventOverflow: {
+    case WEFT_MSG_EVENT_OVERFLOW: {
         WeftMsgEventOverflow m;
         if (!readPayload(payload, len, m))
             break;
@@ -404,7 +409,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         return;
     }
 
-    case MessageType::Log: {
+    case WEFT_MSG_LOG: {
         WeftMsgLogHdr h;
         if (!readPayload(payload, len, h))
             break;
@@ -414,58 +419,61 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         return;
     }
 
-    case MessageType::Ack: {
+    case WEFT_MSG_ACK: {
         WeftMsgAck m;
         if (!readPayload(payload, len, m))
             break;
-        if (match(seq, static_cast<MessageType>(m.req_type)))
+        const auto request = static_cast<WeftMsgType>(m.req_type);
+        if (takePending(seq, request))
             finish(seq, handler, Ack{});
         return;
     }
 
-    case MessageType::Nack: {
+    case WEFT_MSG_NACK: {
         WeftMsgNack m;
         if (!readPayload(payload, len, m))
             break;
-        const auto request = static_cast<MessageType>(m.req_type);
-        if (match(seq, request))
-            finish(
-                seq,
-                handler,
-                std::unexpected(
-                    Error{
-                        .kind = ErrorKind::Rejected,
-                        .deviceError = static_cast<DeviceError>(m.error),
-                        .message = rejectionText(request, m.error),
-                    }));
+        auto *req = takePending(seq, static_cast<WeftMsgType>(m.req_type));
+        if (req == nullptr)
+            return;
+        auto message = std::format("{} rejected: {}", req->describe(), rejectionReason(m.error));
+        finish(
+            seq,
+            handler,
+            std::unexpected(
+                Error{
+                    .kind = ErrorKind::Rejected,
+                    .deviceError = static_cast<DeviceError>(m.error),
+                    .message = std::move(message),
+                }));
         return;
     }
 
-    case MessageType::IdentReply: {
+    case WEFT_MSG_IDENT_REPLY: {
         WeftMsgIdentReply m;
         if (!readPayload(payload, len, m))
             break;
-        if (match(seq, MessageType::IdentReq)) {
+        if (takePending(seq, WEFT_MSG_IDENT_REQ)) {
             board = boardInfoFrom(m);
             finish(seq, handler, *board);
         }
         return;
     }
 
-    case MessageType::AdcOnce: {
+    case WEFT_MSG_ADC_ONCE: {
         WeftMsgAdcOnce m;
         if (!readPayload(payload, len, m))
             break;
-        if (match(seq, MessageType::ReadAnalogOnce))
+        if (takePending(seq, WEFT_MSG_READ_ANALOG_ONCE))
             finish(seq, handler, AnalogValue{.channel = m.channel, .value = m.value, .tDevUs = m.t_us});
         return;
     }
 
-    case MessageType::DigitalOnce: {
+    case WEFT_MSG_DIGITAL_ONCE: {
         WeftMsgDigitalOnce m;
         if (!readPayload(payload, len, m))
             break;
-        if (match(seq, MessageType::ReadDigitalOnce))
+        if (takePending(seq, WEFT_MSG_READ_DIGITAL_ONCE))
             finish(seq, handler, DigitalValue{.pin = m.pin, .level = m.level != 0, .tDevUs = m.t_us});
         return;
     }
@@ -474,7 +482,6 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         break;
     }
 
-    // payload too short, or a message type we do not know
     stats.malformedMessages++;
 }
 
@@ -504,6 +511,7 @@ Result<RequestId> Session::send(const Command &command, uint64_t tag)
 {
     const auto req = encode(command);
     PendingRequest extra;
+    extra.command = command;
     if (const auto *adc = std::get_if<CmdSetAdc>(&command)) {
         extra.adcTiming = adcTimingFor(adc->periodNs, static_cast<unsigned>(std::popcount(adc->channelMask)));
         extra.adcMask = adc->channelMask;
@@ -514,7 +522,7 @@ Result<RequestId> Session::send(const Command &command, uint64_t tag)
 Result<RequestId> Session::sendPing()
 {
     EncodedRequest req;
-    req.type = MessageType::Ping;
+    req.type = WEFT_MSG_PING;
     req.set(WeftMsgPing{static_cast<uint64_t>(d->opts.hostClock())});
     return d->queue(req, 0);
 }
@@ -568,7 +576,7 @@ void Session::expireRequests(std::chrono::microseconds maxAge, SessionHandler &h
             handler,
             std::unexpected(makeError(
                 ErrorKind::Timeout,
-                std::format("No reply to {} after {} ms", toString(req.type), age.count()))));
+                std::format("No reply to {} after {} ms", req.describe(), age.count()))));
     }
 }
 

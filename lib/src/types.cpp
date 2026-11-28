@@ -22,31 +22,6 @@ static_assert(PROTOCOL_VERSION_MAJOR == WEFT_PROTO_VERSION_MAJOR);
 static_assert(PROTOCOL_VERSION_MINOR == WEFT_PROTO_VERSION_MINOR);
 static_assert(USB_VID == WEFT_USB_VID && USB_PID == WEFT_USB_PID);
 
-static_assert(static_cast<uint8_t>(MessageType::IdentReq) == WEFT_MSG_IDENT_REQ);
-static_assert(static_cast<uint8_t>(MessageType::Reset) == WEFT_MSG_RESET);
-static_assert(static_cast<uint8_t>(MessageType::SetPinMode) == WEFT_MSG_SET_PIN_MODE);
-static_assert(static_cast<uint8_t>(MessageType::SetAdc) == WEFT_MSG_SET_ADC);
-static_assert(static_cast<uint8_t>(MessageType::WriteDigital) == WEFT_MSG_WRITE_DIGITAL);
-static_assert(static_cast<uint8_t>(MessageType::WritePwm) == WEFT_MSG_WRITE_PWM);
-static_assert(static_cast<uint8_t>(MessageType::PulseDigital) == WEFT_MSG_PULSE_DIGITAL);
-static_assert(static_cast<uint8_t>(MessageType::PulsePwm) == WEFT_MSG_PULSE_PWM);
-static_assert(static_cast<uint8_t>(MessageType::ReadAnalogOnce) == WEFT_MSG_READ_ANALOG_ONCE);
-static_assert(static_cast<uint8_t>(MessageType::Ping) == WEFT_MSG_PING);
-static_assert(static_cast<uint8_t>(MessageType::StreamStart) == WEFT_MSG_STREAM_START);
-static_assert(static_cast<uint8_t>(MessageType::StreamStop) == WEFT_MSG_STREAM_STOP);
-static_assert(static_cast<uint8_t>(MessageType::ReadDigitalOnce) == WEFT_MSG_READ_DIGITAL_ONCE);
-static_assert(static_cast<uint8_t>(MessageType::RebootBootsel) == WEFT_MSG_REBOOT_BOOTSEL);
-static_assert(static_cast<uint8_t>(MessageType::IdentReply) == WEFT_MSG_IDENT_REPLY);
-static_assert(static_cast<uint8_t>(MessageType::Ack) == WEFT_MSG_ACK);
-static_assert(static_cast<uint8_t>(MessageType::Nack) == WEFT_MSG_NACK);
-static_assert(static_cast<uint8_t>(MessageType::AdcOnce) == WEFT_MSG_ADC_ONCE);
-static_assert(static_cast<uint8_t>(MessageType::Pong) == WEFT_MSG_PONG);
-static_assert(static_cast<uint8_t>(MessageType::DigitalOnce) == WEFT_MSG_DIGITAL_ONCE);
-static_assert(static_cast<uint8_t>(MessageType::DigitalEvent) == WEFT_MSG_DIGITAL_EVENT);
-static_assert(static_cast<uint8_t>(MessageType::AdcBlock) == WEFT_MSG_ADC_BLOCK);
-static_assert(static_cast<uint8_t>(MessageType::Log) == WEFT_MSG_LOG);
-static_assert(static_cast<uint8_t>(MessageType::EventOverflow) == WEFT_MSG_EVENT_OVERFLOW);
-
 template<typename E>
 constexpr unsigned wire(E value)
 {
@@ -237,63 +212,6 @@ std::string_view toString(Chip chip)
         return "RP2350B";
     }
     return "unknown chip";
-}
-
-std::string toString(MessageType type)
-{
-    switch (type) {
-    case MessageType::None:
-        return "NONE";
-    case MessageType::IdentReq:
-        return "IDENT_REQ";
-    case MessageType::Reset:
-        return "RESET";
-    case MessageType::SetPinMode:
-        return "SET_PIN_MODE";
-    case MessageType::SetAdc:
-        return "SET_ADC";
-    case MessageType::WriteDigital:
-        return "WRITE_DIGITAL";
-    case MessageType::WritePwm:
-        return "WRITE_PWM";
-    case MessageType::PulseDigital:
-        return "PULSE_DIGITAL";
-    case MessageType::PulsePwm:
-        return "PULSE_PWM";
-    case MessageType::ReadAnalogOnce:
-        return "READ_ANALOG_ONCE";
-    case MessageType::Ping:
-        return "PING";
-    case MessageType::StreamStart:
-        return "STREAM_START";
-    case MessageType::StreamStop:
-        return "STREAM_STOP";
-    case MessageType::ReadDigitalOnce:
-        return "READ_DIGITAL_ONCE";
-    case MessageType::RebootBootsel:
-        return "REBOOT_BOOTSEL";
-    case MessageType::IdentReply:
-        return "IDENT_REPLY";
-    case MessageType::Ack:
-        return "ACK";
-    case MessageType::Nack:
-        return "NACK";
-    case MessageType::AdcOnce:
-        return "ADC_ONCE";
-    case MessageType::Pong:
-        return "PONG";
-    case MessageType::DigitalOnce:
-        return "DIGITAL_ONCE";
-    case MessageType::DigitalEvent:
-        return "DIGITAL_EVENT";
-    case MessageType::AdcBlock:
-        return "ADC_BLOCK";
-    case MessageType::Log:
-        return "LOG";
-    case MessageType::EventOverflow:
-        return "EVENT_OVERFLOW";
-    }
-    return std::format("0x{:02x}", static_cast<unsigned>(type));
 }
 
 } // namespace weft

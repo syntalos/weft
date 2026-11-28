@@ -6,53 +6,144 @@
 
 #include "weft/messages.h"
 
+#include <format>
+
+#include "messages-private.h"
 #include "weft-private.h"
 
 namespace weft
 {
 
-MessageType messageTypeOf(const Command &command)
+namespace detail
 {
+
+WeftMsgType wireTypeOf(const Command &command)
+{
+    // a command without its type here does not compile
     return std::visit(
-        detail::Overloaded{
+        Overloaded{
             [](const CmdIdentify &) {
-                return MessageType::IdentReq;
+                return WEFT_MSG_IDENT_REQ;
             },
             [](const CmdReset &) {
-                return MessageType::Reset;
+                return WEFT_MSG_RESET;
             },
             [](const CmdRebootBootsel &) {
-                return MessageType::RebootBootsel;
+                return WEFT_MSG_REBOOT_BOOTSEL;
             },
             [](const CmdSetPinMode &) {
-                return MessageType::SetPinMode;
+                return WEFT_MSG_SET_PIN_MODE;
             },
             [](const CmdSetAdc &) {
-                return MessageType::SetAdc;
+                return WEFT_MSG_SET_ADC;
             },
             [](const CmdWriteDigital &) {
-                return MessageType::WriteDigital;
+                return WEFT_MSG_WRITE_DIGITAL;
             },
             [](const CmdWritePwm &) {
-                return MessageType::WritePwm;
+                return WEFT_MSG_WRITE_PWM;
             },
             [](const CmdPulseDigital &) {
-                return MessageType::PulseDigital;
+                return WEFT_MSG_PULSE_DIGITAL;
             },
             [](const CmdPulsePwm &) {
-                return MessageType::PulsePwm;
+                return WEFT_MSG_PULSE_PWM;
             },
             [](const CmdReadAnalog &) {
-                return MessageType::ReadAnalogOnce;
+                return WEFT_MSG_READ_ANALOG_ONCE;
             },
             [](const CmdReadDigital &) {
-                return MessageType::ReadDigitalOnce;
+                return WEFT_MSG_READ_DIGITAL_ONCE;
             },
             [](const CmdStartStreams &) {
-                return MessageType::StreamStart;
+                return WEFT_MSG_STREAM_START;
             },
             [](const CmdStopStreams &) {
-                return MessageType::StreamStop;
+                return WEFT_MSG_STREAM_STOP;
+            },
+        },
+        command);
+}
+
+std::string wireName(uint8_t type)
+{
+    switch (static_cast<WeftMsgType>(type)) {
+    case WEFT_MSG_NONE:
+        return "NONE";
+    case WEFT_MSG_IDENT_REQ:
+        return "IDENT_REQ";
+    case WEFT_MSG_RESET:
+        return "RESET";
+    case WEFT_MSG_SET_PIN_MODE:
+        return "SET_PIN_MODE";
+    case WEFT_MSG_SET_ADC:
+        return "SET_ADC";
+    case WEFT_MSG_WRITE_DIGITAL:
+        return "WRITE_DIGITAL";
+    case WEFT_MSG_WRITE_PWM:
+        return "WRITE_PWM";
+    case WEFT_MSG_PULSE_DIGITAL:
+        return "PULSE_DIGITAL";
+    case WEFT_MSG_PULSE_PWM:
+        return "PULSE_PWM";
+    case WEFT_MSG_READ_ANALOG_ONCE:
+        return "READ_ANALOG_ONCE";
+    case WEFT_MSG_PING:
+        return "PING";
+    case WEFT_MSG_STREAM_START:
+        return "STREAM_START";
+    case WEFT_MSG_STREAM_STOP:
+        return "STREAM_STOP";
+    case WEFT_MSG_READ_DIGITAL_ONCE:
+        return "READ_DIGITAL_ONCE";
+    case WEFT_MSG_REBOOT_BOOTSEL:
+        return "REBOOT_BOOTSEL";
+    case WEFT_MSG_IDENT_REPLY:
+        return "IDENT_REPLY";
+    case WEFT_MSG_ACK:
+        return "ACK";
+    case WEFT_MSG_NACK:
+        return "NACK";
+    case WEFT_MSG_ADC_ONCE:
+        return "ADC_ONCE";
+    case WEFT_MSG_PONG:
+        return "PONG";
+    case WEFT_MSG_DIGITAL_ONCE:
+        return "DIGITAL_ONCE";
+    case WEFT_MSG_ADC_CONFIG:
+        return "ADC_CONFIG";
+    case WEFT_MSG_PWM_CONFIG:
+        return "PWM_CONFIG";
+    case WEFT_MSG_DIGITAL_EVENT:
+        return "DIGITAL_EVENT";
+    case WEFT_MSG_ADC_BLOCK:
+        return "ADC_BLOCK";
+    case WEFT_MSG_LOG:
+        return "LOG";
+    case WEFT_MSG_EVENT_OVERFLOW:
+        return "EVENT_OVERFLOW";
+    }
+    return std::format("0x{:02x}", type);
+}
+
+} // namespace detail
+
+std::string toString(const Command &command)
+{
+    const std::string name = detail::wireName(detail::wireTypeOf(command));
+    const auto onPin = [&](uint8_t pin) {
+        return std::format("{} on GPIO {}", name, pin);
+    };
+    return std::visit(
+        detail::Overloaded{
+            [&](const CmdReadAnalog &c) {
+                return std::format("{} on ADC channel {}", name, c.channel);
+            },
+            [&](const auto &c) {
+                if constexpr (requires { c.pin; })
+                    return onPin(c.pin);
+                else
+                    return name;
             },
         },
         command);

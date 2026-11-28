@@ -16,8 +16,9 @@
 /*
  * Basic types of the Weft host library.
  *
- * Enum values are the wire values from protocol/weft-protocol.h, so they convert with a cast.
- * types.cpp checks that they match, and that the protocol has no values they lack.
+ * The values of DeviceError, PinMode, Edges, Streams, Chip and LogLevel are the wire values
+ * from protocol/weft-protocol.h, so they convert with a cast. types.cpp checks that they match,
+ * and for DeviceError, PinMode, Chip and LogLevel also that the protocol has no values they lack.
  */
 namespace weft
 {
@@ -30,40 +31,6 @@ inline constexpr unsigned PROTOCOL_VERSION_MINOR = 0;
 inline constexpr uint16_t USB_VID = 0x2E8A;
 inline constexpr uint16_t USB_PID = 0x000A;
 inline constexpr std::string_view USB_PRODUCT = "Syntalos Weft";
-
-enum class MessageType : uint8_t {
-    None = 0x00,
-
-    // requests
-    IdentReq = 0x01,
-    Reset = 0x02,
-    SetPinMode = 0x03,
-    SetAdc = 0x04,
-    WriteDigital = 0x05,
-    WritePwm = 0x06,
-    PulseDigital = 0x07,
-    PulsePwm = 0x08,
-    ReadAnalogOnce = 0x09,
-    Ping = 0x0A,
-    StreamStart = 0x0B,
-    StreamStop = 0x0C,
-    ReadDigitalOnce = 0x0D,
-    RebootBootsel = 0x0E,
-
-    // replies
-    IdentReply = 0x80,
-    Ack = 0x81,
-    Nack = 0x82,
-    AdcOnce = 0x85,
-    Pong = 0x86,
-    DigitalOnce = 0x89,
-
-    // unsolicited
-    DigitalEvent = 0x83,
-    AdcBlock = 0x84,
-    Log = 0x87,
-    EventOverflow = 0x88,
-};
 
 /**
  * Reason the board gave for rejecting a request (NACK).
@@ -223,8 +190,5 @@ bool isWeftPortDescription(std::string_view description);
 std::string_view toString(DeviceError error);
 std::string_view toString(PinMode mode);
 std::string_view toString(Chip chip);
-
-/** Name of a message type; unknown types are shown as hex value. */
-std::string toString(MessageType type);
 
 } // namespace weft

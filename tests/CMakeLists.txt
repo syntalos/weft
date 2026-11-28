@@ -30,5 +30,6 @@ add_executable(test-lib
     lib/test-types.cpp
 )
 # the simulated board speaks the protocol with the C codec, like the firmware does
+target_include_directories(test-lib PRIVATE ../lib/src ../firmware/src)
 target_link_libraries(test-lib PRIVATE weft::weft weft-protocol Catch2::Catch2WithMain)
 add_test(NAME lib COMMAND test-lib)

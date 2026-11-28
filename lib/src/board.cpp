@@ -222,7 +222,7 @@ public:
                 session.cancel(*id);
                 return std::unexpected(makeError(
                     ErrorKind::Timeout,
-                    std::format("No reply to {} within {} ms", toString(messageTypeOf(command)), timeout.count())));
+                    std::format("No reply to {} within {} ms", toString(command), timeout.count())));
             }
             if (auto r = pump(waiter, deadline); !r) {
                 session.cancel(*id);
@@ -302,13 +302,14 @@ Result<void> Board::configure(const BoardConfig &config)
     if (auto r = validate(config, *info); !r)
         return r;
 
+    // the errors name the pin or the request already
     for (const auto &pin : config.pins) {
         if (auto r = d->request(pin, 500ms); !r)
-            return std::unexpected(withContext(r.error(), std::format("Unable to configure GPIO {}", pin.pin)));
+            return std::unexpected(withContext(r.error(), "Unable to configure the board"));
     }
     if (config.adc.has_value()) {
         if (auto r = d->request(*config.adc, 500ms); !r)
-            return std::unexpected(withContext(r.error(), "Unable to configure the analog inputs"));
+            return std::unexpected(withContext(r.error(), "Unable to configure the board"));
     }
     return {};
 }

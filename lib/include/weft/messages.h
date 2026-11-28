@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <string>
 #include <variant>
 
 #include "types.h"
@@ -122,7 +123,8 @@ using Command = std::variant<
     CmdStartStreams,
     CmdStopStreams>;
 
-MessageType messageTypeOf(const Command &command);
+/** Name of a command with its pin or ADC channel, for messages, e.g. "SET_PIN_MODE on GPIO 5". */
+std::string toString(const Command &command);
 
 /*
  * Replies
@@ -153,7 +155,7 @@ using ReplyValue = std::variant<Ack, BoardInfo, AnalogValue, DigitalValue>;
  */
 struct Reply {
     RequestId id{};
-    MessageType request{MessageType::None};
+    Command command{};
     uint64_t tag{0}; ///< as passed to Session::send()
     Result<ReplyValue> result{};
 };

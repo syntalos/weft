@@ -111,7 +111,7 @@ TEST_CASE_METHOD(Fixture, "configure() reports the pin the board rejected")
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().kind == weft::ErrorKind::Rejected);
     CHECK(r.error().deviceError == weft::DeviceError::BadPin);
-    CHECK_THAT(r.error().message, ContainsSubstring("Unable to configure GPIO 8"));
+    CHECK_THAT(r.error().message, ContainsSubstring("SET_PIN_MODE on GPIO 8 rejected"));
     CHECK(fake.requestsOfType(WEFT_MSG_SET_ADC).empty());
 }
 
@@ -181,6 +181,7 @@ TEST_CASE_METHOD(Fixture, "A timed out request is cancelled")
     const auto r = board.request(weft::CmdWriteDigital{.pin = 12}, 50ms);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().kind == weft::ErrorKind::Timeout);
+    CHECK_THAT(r.error().message, ContainsSubstring("WRITE_DIGITAL on GPIO 12"));
     CHECK(board.session().requestsInFlight() == 0);
 
     fake.silent = false;

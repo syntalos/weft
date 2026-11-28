@@ -63,7 +63,8 @@ TEST_CASE_METHOD(Fixture, "Requests are framed and their replies matched")
     const auto &reply = handler.replies[0];
     CHECK(reply.id == *id);
     CHECK(reply.tag == 42);
-    CHECK(reply.request == weft::MessageType::WriteDigital);
+    REQUIRE(std::holds_alternative<weft::CmdWriteDigital>(reply.command));
+    CHECK(std::get<weft::CmdWriteDigital>(reply.command).pin == 12);
     REQUIRE(reply.result.has_value());
     CHECK(std::holds_alternative<weft::Ack>(*reply.result));
     CHECK(session.requestsInFlight() == 0);
@@ -97,7 +98,7 @@ TEST_CASE_METHOD(Fixture, "Pin modes are encoded as the firmware expects")
     CHECK(pwm.param == 20000);
 }
 
-TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason")
+TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason and name the pin")
 {
     REQUIRE(session.send(weft::CmdSetPinMode{.pin = 23, .mode = weft::PinMode::DigitalOut}, 23));
     roundTrip();
@@ -108,7 +109,7 @@ TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason")
     REQUIRE_FALSE(reply.result.has_value());
     CHECK(reply.result.error().kind == weft::ErrorKind::Rejected);
     CHECK(reply.result.error().deviceError == weft::DeviceError::BadPin);
-    CHECK_THAT(reply.result.error().message, ContainsSubstring("SET_PIN_MODE rejected"));
+    CHECK_THAT(reply.result.error().message, ContainsSubstring("SET_PIN_MODE on GPIO 23 rejected"));
 }
 
 TEST_CASE_METHOD(Fixture, "Read requests return values")

@@ -8,6 +8,7 @@
 
 #include <weft/weft.h>
 
+#include "messages-private.h"
 #include "weft-adc.h"
 
 TEST_CASE("ADC timing agrees with the firmware's computation")
@@ -71,13 +72,19 @@ TEST_CASE("Weft ports are recognized by their USB product name")
     CHECK_FALSE(weft::isWeftPortDescription(""));
 }
 
-TEST_CASE("Names of enum values")
+TEST_CASE("Names of enum values and commands")
 {
     for (unsigned code = 0; code <= static_cast<unsigned>(weft::DeviceError::BadValue); code++)
         CHECK(weft::toString(static_cast<weft::DeviceError>(code)) != "unknown error");
     CHECK(weft::toString(weft::DeviceError::Busy) == "in use by a running stream");
-    CHECK(weft::toString(weft::MessageType::DigitalOnce) == "DIGITAL_ONCE");
-    CHECK(weft::toString(static_cast<weft::MessageType>(0x7f)) == "0x7f");
     CHECK(weft::toString(weft::Chip::RP2350A) == "RP2350A");
     CHECK(weft::toString(weft::PinMode::Pwm) == "PWM output");
+
+    CHECK(weft::toString(weft::Command{weft::CmdSetPinMode{.pin = 5}}) == "SET_PIN_MODE on GPIO 5");
+    CHECK(weft::toString(weft::Command{weft::CmdReadAnalog{.channel = 4}}) == "READ_ANALOG_ONCE on ADC channel 4");
+    CHECK(weft::toString(weft::Command{weft::CmdStartStreams{}}) == "STREAM_START");
+
+    CHECK(weft::detail::wireName(WEFT_MSG_DIGITAL_ONCE) == "DIGITAL_ONCE");
+    CHECK(weft::detail::wireName(0x7f) == "0x7f");
+    CHECK(weft::detail::wireTypeOf(weft::CmdReadDigital{}) == WEFT_MSG_READ_DIGITAL_ONCE);
 }
