@@ -16,13 +16,7 @@ TEST_CASE("ADC timing agrees with the firmware's computation")
         uint32_t periodNs;
         unsigned nchan;
     };
-    for (const auto c : {
-             Case{2000,    1},
-             Case{1000000, 1},
-             Case{1000000, 3},
-             Case{333333,  3},
-             Case{40000,   2}
-    }) {
+    for (const auto c : {Case{2000, 1}, Case{1000000, 1}, Case{1000000, 3}, Case{333333, 3}, Case{40000, 2}}) {
         const auto ours = weft::adcTimingFor(c.periodNs, c.nchan);
         const auto theirs = weft_adc_timing_for(c.periodNs, c.nchan);
         REQUIRE(ours.has_value() == theirs.valid);

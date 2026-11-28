@@ -116,8 +116,5 @@ void RttHistogram::paintEvent(QPaintEvent *)
     Plot::drawLegend(
         p,
         QRect(plot.left(), 6, plot.width(), lineHeight),
-        {
-            {tr("accepted by the clock filter"), acceptedColor},
-            {tr("rejected"),                     rejectedColor}
-    });
+        {{tr("accepted by the clock filter"), acceptedColor}, {tr("rejected"), rejectedColor}});
 }

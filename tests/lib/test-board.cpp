@@ -32,11 +32,11 @@ struct Fixture {
         return weft::BoardConfig{
             .pins =
                 {
-                       weft::SetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut},
-                       weft::SetPinMode{.pin = 8, .mode = weft::PinMode::DigitalInPullUp, .debounceUs = 2000},
-                       weft::SetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn},
-                       },
-            .adc = weft::SetAdc{.channelMask = 0x3,                                                              .periodNs = 1000000                                                                                                             },
+                    weft::SetPinMode{.pin = 12, .mode = weft::PinMode::DigitalOut},
+                    weft::SetPinMode{.pin = 8, .mode = weft::PinMode::DigitalInPullUp, .debounceUs = 2000},
+                    weft::SetPinMode{.pin = 26, .mode = weft::PinMode::AnalogIn},
+                },
+            .adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000000},
         };
     }
 };
@@ -131,26 +131,12 @@ TEST_CASE_METHOD(Fixture, "validate() catches configurations the board can not d
     check({.pins = {{.pin = 23, .mode = weft::PinMode::DigitalOut}}}, "reserved");
     check({.pins = {{.pin = 12, .mode = weft::PinMode::AnalogIn}}}, "can not be an analog input");
     check({.pins = {{.pin = 12, .mode = static_cast<weft::PinMode>(42)}}}, "unknown pin mode");
+    check({.adc = weft::SetAdc{.channelMask = 0, .periodNs = 1000000}}, "No analog channels");
+    check({.adc = weft::SetAdc{.channelMask = 0x8, .periodNs = 1000000}}, "can not be streamed");
+    check({.adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000}}, "too short");
     check(
-        {
-            .adc = weft::SetAdc{.channelMask = 0, .periodNs = 1000000}
-    },
-        "No analog channels");
-    check(
-        {
-            .adc = weft::SetAdc{.channelMask = 0x8, .periodNs = 1000000}
-    },
-        "can not be streamed");
-    check(
-        {
-            .adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000}
-    },
-        "too short");
-    check(
-        {
-            .pins = {{.pin = 27, .mode = weft::PinMode::DigitalOut}},
-            .adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000000}
-    },
+        {.pins = {{.pin = 27, .mode = weft::PinMode::DigitalOut}},
+         .adc = weft::SetAdc{.channelMask = 0x3, .periodNs = 1000000}},
         "GPIO 27 is streamed as analog input");
 }
 

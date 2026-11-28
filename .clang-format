@@ -16,7 +16,6 @@ PointerAlignment: Right
 AllowAllParametersOfDeclarationOnNextLine: false
 AlwaysBreakBeforeMultilineStrings: true
 BreakBeforeBinaryOperators: NonAssignment
-AlignArrayOfStructures: Left
 
 # never sort includes, only regroup (in rare cases)
 IncludeBlocks: Regroup
@@ -121,7 +120,6 @@ PointerAlignment: Right
 AllowAllParametersOfDeclarationOnNextLine: false
 AlwaysBreakBeforeMultilineStrings: true
 BreakBeforeBinaryOperators: NonAssignment
-AlignArrayOfStructures: Left
 
 # never sort includes, only regroup (in rare cases)
 IncludeBlocks: Regroup
