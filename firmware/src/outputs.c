@@ -40,11 +40,6 @@ typedef struct {
 } WeftSliceTiming;
 
 typedef struct {
-    WeftSliceTiming timing;
-    uint8_t users;
-} WeftSliceState;
-
-typedef struct {
     uint16_t value;   /* current level or duty */
     uint16_t restore; /* value to restore when the running pulse ends */
     bool pulse_active;
@@ -55,15 +50,15 @@ typedef struct {
     bool used; /* scheduled and waiting for its alarm */
     uint8_t pin;
     uint16_t value;
-    uint32_t pulse_us;    /* pulse duration, 0 for a plain write */
-    WeftSliceTiming freq; /* if freq.freq_hz != 0: switch the PWM slice to this frequency first */
+    uint32_t pulse_us;      /* pulse duration, 0 for a plain write */
+    WeftSliceTiming timing; /* new slice timing if timing.freq_hz != 0 */
     alarm_id_t alarm;
 } WeftOutputAction;
 
 /* own pool, so debounce re-checks and the ADC timer can not use up the output alarms */
 static alarm_pool_t *g_pool;
 static WeftOutputState g_out[NUM_BANK0_GPIOS];
-static WeftSliceState g_slices[NUM_PWM_SLICES];
+static WeftSliceTiming g_slice_timing[NUM_PWM_SLICES];
 static WeftOutputAction g_sched[WEFT_SCHED_SLOTS];
 
 void
@@ -104,11 +99,23 @@ wf_pwm_timing_for(uint32_t freq_hz, WeftSliceTiming *t)
     return WEFT_ERROR_NONE;
 }
 
-/* slice index for a pin, bounded so the compiler can prove array accesses are in range */
+/* the modulo lets GCC see that g_slice_timing[] indices are in range */
 static inline uint
 wf_slice_of(uint pin)
 {
     return pwm_gpio_to_slice_num(pin) % NUM_PWM_SLICES;
+}
+
+/* true if a PWM pin other than @pin uses the slice of @pin */
+static bool
+wf_slice_has_other_pwm(uint pin)
+{
+    const uint slice = wf_slice_of(pin);
+    for (uint p = 0; p < NUM_BANK0_GPIOS; p++) {
+        if (p != pin && weft_pins_get_mode(p) == WEFT_PIN_PWM && wf_slice_of(p) == slice)
+            return true;
+    }
+    return false;
 }
 
 static inline uint16_t
@@ -124,7 +131,7 @@ wf_duty_to_level(uint16_t duty, uint16_t wrap)
 static void
 wf_slice_apply_timing(uint slice, const WeftSliceTiming *t)
 {
-    g_slices[slice].timing = *t;
+    g_slice_timing[slice] = *t;
     pwm_set_clkdiv_int_frac4(slice, (uint8_t)(t->div16 >> 4), (uint8_t)(t->div16 & 0xF));
     pwm_set_wrap(slice, t->wrap);
 
@@ -135,16 +142,6 @@ wf_slice_apply_timing(uint slice, const WeftSliceTiming *t)
     }
 }
 
-/* number of pins other than @pin that use the PWM slice of @pin */
-static uint
-wf_slice_other_users(uint pin)
-{
-    const uint users = g_slices[wf_slice_of(pin)].users;
-    if (weft_pins_get_mode(pin) == WEFT_PIN_PWM && users > 0)
-        return users - 1;
-    return users;
-}
-
 /* compute the timing for @pin at @freq_hz, unless other PWM pins on its slice run at a different frequency */
 static WeftError
 wf_pwm_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
@@ -152,7 +149,7 @@ wf_pwm_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
     const WeftError err = wf_pwm_timing_for(freq_hz, t);
     if (err != WEFT_ERROR_NONE)
         return err;
-    if (wf_slice_other_users(pin) > 0 && g_slices[wf_slice_of(pin)].timing.freq_hz != freq_hz)
+    if (wf_slice_has_other_pwm(pin) && g_slice_timing[wf_slice_of(pin)].freq_hz != freq_hz)
         return WEFT_ERROR_PWM_SLICE_CONFLICT;
     return WEFT_ERROR_NONE;
 }
@@ -171,8 +168,7 @@ weft_outputs_configure_pwm(uint pin, uint32_t freq_hz)
         freq_hz = WEFT_PWM_DEFAULT_FREQ_HZ;
 
     const uint slice = wf_slice_of(pin);
-    WeftSliceState *s = &g_slices[slice];
-    if (s->users == 0) {
+    if (!wf_slice_has_other_pwm(pin)) {
         WeftSliceTiming t;
         if (wf_pwm_timing_for(freq_hz, &t) != WEFT_ERROR_NONE)
             return;
@@ -182,7 +178,6 @@ weft_outputs_configure_pwm(uint pin, uint32_t freq_hz)
     g_out[pin].value = 0;
     pwm_set_gpio_level(pin, 0);
     gpio_set_function(pin, GPIO_FUNC_PWM);
-    s->users++;
     pwm_set_enabled(slice, true);
 }
 
@@ -195,7 +190,7 @@ wf_apply_value(uint pin, uint16_t value)
 {
     g_out[pin].value = value;
     if (weft_pins_get_mode(pin) == WEFT_PIN_PWM)
-        pwm_set_gpio_level(pin, wf_duty_to_level(value, g_slices[wf_slice_of(pin)].timing.wrap));
+        pwm_set_gpio_level(pin, wf_duty_to_level(value, g_slice_timing[wf_slice_of(pin)].wrap));
     else
         gpio_put(pin, value != 0);
 }
@@ -231,12 +226,11 @@ wf_execute(const WeftOutputAction *a)
     WeftError err = WEFT_ERROR_NONE;
 
     const uint32_t irq_state = save_and_disable_interrupts();
-    if (a->freq.freq_hz != 0) {
-        /* another pin may have joined the slice since the action was scheduled; leave the
-         * frequency alone then rather than disturbing that pin */
+    if (a->timing.freq_hz != 0) {
+        /* don't change the frequency if another pin joined the slice since scheduling */
         const uint slice = wf_slice_of(pin);
-        if (g_slices[slice].timing.freq_hz != a->freq.freq_hz && wf_slice_other_users(pin) == 0)
-            wf_slice_apply_timing(slice, &a->freq);
+        if (g_slice_timing[slice].freq_hz != a->timing.freq_hz && !wf_slice_has_other_pwm(pin))
+            wf_slice_apply_timing(slice, &a->timing);
     }
 
     if (a->pulse_us == 0) {
@@ -320,11 +314,9 @@ weft_outputs_release_pin(uint pin)
     if (weft_pins_get_mode(pin) == WEFT_PIN_PWM) {
         const uint slice = wf_slice_of(pin);
         pwm_set_gpio_level(pin, 0);
-        if (g_slices[slice].users > 0)
-            g_slices[slice].users--;
-        if (g_slices[slice].users == 0) {
+        if (!wf_slice_has_other_pwm(pin)) {
             pwm_set_enabled(slice, false);
-            memset(&g_slices[slice], 0, sizeof(g_slices[slice]));
+            memset(&g_slice_timing[slice], 0, sizeof(g_slice_timing[slice]));
         }
     }
     g_out[pin].value = 0;
@@ -377,7 +369,7 @@ weft_outputs_write_pwm(uint pin, uint16_t duty, uint32_t freq_hz, uint64_t exec_
 
     WeftOutputAction a = {.pin = (uint8_t)pin, .value = duty};
     if (freq_hz != 0) {
-        err = wf_pwm_prepare(pin, freq_hz, &a.freq);
+        err = wf_pwm_prepare(pin, freq_hz, &a.timing);
         if (err != WEFT_ERROR_NONE)
             return err;
     }
