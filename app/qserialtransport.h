@@ -11,17 +11,17 @@
 class QSerialPort;
 
 /**
- * weft::Transport on a QSerialPort, for the blocking weft::Board calls.
+ * weft::Transport on a QSerialPort that the caller has opened, with DTR set.
  *
- * It must be used in the thread the port lives in. Whoever opens the port has to raise DTR
- * (QSerialPort does not do that on Windows), or the board will not answer.
+ * Use it in the port's thread. With a zero timeout, write() does not wait, so it can be called
+ * from the event loop too.
  */
 class QSerialTransport : public weft::Transport
 {
 public:
     explicit QSerialTransport(QSerialPort *port);
 
-    weft::Result<void> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) override;
+    weft::Result<size_t> write(std::span<const std::byte> data, std::chrono::milliseconds timeout) override;
     weft::Result<size_t> read(std::span<std::byte> buffer, std::chrono::milliseconds timeout) override;
 
 private:

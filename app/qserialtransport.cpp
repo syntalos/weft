@@ -8,6 +8,16 @@
 
 #include <QDeadlineTimer>
 #include <QSerialPort>
+#include <algorithm>
+
+namespace
+{
+
+// QSerialPort buffers without limit, so we give it at most this much and leave the rest in the session queue
+constexpr qint64 MAX_BUFFERED = 4096;
+constexpr qint64 USB_PACKET_SIZE = 64;
+
+} // namespace
 
 QSerialTransport::QSerialTransport(QSerialPort *port)
     : m_port(port)
@@ -23,26 +33,36 @@ weft::Error QSerialTransport::portError() const
     };
 }
 
-weft::Result<void> QSerialTransport::write(std::span<const std::byte> data, std::chrono::milliseconds timeout)
+weft::Result<size_t> QSerialTransport::write(std::span<const std::byte> data, std::chrono::milliseconds timeout)
 {
     if (!m_port->isOpen())
         return std::unexpected(portError());
-    const auto size = static_cast<qint64>(data.size());
-    if (m_port->write(reinterpret_cast<const char *>(data.data()), size) != size)
-        return std::unexpected(portError());
 
     const QDeadlineTimer deadline(timeout);
-    while (m_port->bytesToWrite() > 0) {
+    while (m_port->bytesToWrite() >= MAX_BUFFERED) {
+        if (deadline.hasExpired())
+            return 0;
         if (!m_port->waitForBytesWritten(static_cast<int>(deadline.remainingTime()))) {
-            if (m_port->error() == QSerialPort::TimeoutError) {
-                m_port->clearError();
-                return std::unexpected(
-                    weft::Error{.kind = weft::ErrorKind::Timeout, .message = "The board does not take any data"});
-            }
-            return std::unexpected(portError());
+            if (m_port->error() != QSerialPort::TimeoutError && m_port->error() != QSerialPort::NoError)
+                return std::unexpected(portError());
+            m_port->clearError();
         }
     }
-    return {};
+
+    const qint64 size = std::min(static_cast<qint64>(data.size()), MAX_BUFFERED - m_port->bytesToWrite());
+    const qint64 n = m_port->write(reinterpret_cast<const char *>(data.data()), size);
+    if (n < 0)
+        return std::unexpected(portError());
+
+    // QSerialPort can send several writes as one USB transfer. If its write buffer then ends on a full
+    // USB packet, the board only sees the data after the next write, so we append a flush byte like
+    // Session does. We only add it after a zero byte (i.e. between frames), where it is a no-op.
+    if (n > 0 && data[static_cast<size_t>(n) - 1] == std::byte{0} && m_port->bytesToWrite() % USB_PACKET_SIZE == 0)
+        m_port->putChar(0);
+
+    // hand the data to the OS right away, writes from the event loop would delay pings and skew their timestamps
+    m_port->flush();
+    return static_cast<size_t>(n);
 }
 
 weft::Result<size_t> QSerialTransport::read(std::span<std::byte> buffer, std::chrono::milliseconds timeout)

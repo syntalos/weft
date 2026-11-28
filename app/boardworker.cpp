@@ -103,6 +103,7 @@ void BoardWorker::open(const QString &portName)
 
     // from here on, the port is served by the event loop
     connect(m_port, &QSerialPort::readyRead, this, &BoardWorker::readIncoming);
+    connect(m_port, &QSerialPort::bytesWritten, this, &BoardWorker::writePending);
     // queued, so fail() never resets m_board while we are still using it
     connect(m_port, &QSerialPort::errorOccurred, this, &BoardWorker::portErrorOccurred, Qt::QueuedConnection);
     m_statsTimer->start();
@@ -283,13 +284,15 @@ void BoardWorker::writePending()
         return;
     auto &session = m_board->session();
     while (session.hasPendingOutput()) {
-        const auto out = session.pendingOutput();
-        const qint64 n = m_port->write(reinterpret_cast<const char *>(out.data()), static_cast<qint64>(out.size()));
-        if (n <= 0) {
-            emit message(tr("Unable to write to the board: %1").arg(m_port->errorString()), true);
+        const auto n = m_transport.write(session.pendingOutput(), 0ms);
+        if (!n) {
+            fail(tr("Unable to write to the board: %1").arg(qstr(n.error().message)));
             return;
         }
-        session.consumeOutput(static_cast<size_t>(n));
+        // the port's buffer is full, continue on bytesWritten
+        if (*n == 0)
+            return;
+        session.consumeOutput(*n);
     }
 }
 
