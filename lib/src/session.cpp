@@ -99,11 +99,6 @@ struct EncodedRequest {
     }
 };
 
-bool isInputMode(PinMode mode)
-{
-    return mode == PinMode::DigitalIn || mode == PinMode::DigitalInPullUp || mode == PinMode::DigitalInPullDown;
-}
-
 EncodedRequest encode(const Command &command)
 {
     EncodedRequest e;
@@ -114,7 +109,7 @@ EncodedRequest encode(const Command &command)
                 WeftMsgSetPinMode m{};
                 m.pin = c.pin;
                 m.mode = static_cast<uint8_t>(c.mode);
-                if (isInputMode(c.mode)) {
+                if (isDigitalInput(c.mode)) {
                     m.flags = static_cast<uint8_t>(c.edges);
                     if (c.reportInitial)
                         m.flags |= WEFT_PINF_REPORT_INITIAL;

@@ -62,6 +62,11 @@ enum class PinMode : uint8_t {
     Pwm = 6, ///< highest known mode
 };
 
+constexpr bool isDigitalInput(PinMode mode)
+{
+    return mode == PinMode::DigitalIn || mode == PinMode::DigitalInPullUp || mode == PinMode::DigitalInPullDown;
+}
+
 /// Which edges of a digital input are reported.
 enum class Edges : uint8_t {
     None = 0,

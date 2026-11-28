@@ -88,3 +88,12 @@ TEST_CASE("Names of enum values and commands")
     CHECK(weft::detail::wireName(0x7f) == "0x7f");
     CHECK(weft::detail::wireTypeOf(weft::CmdReadDigital{}) == WEFT_MSG_READ_DIGITAL_ONCE);
 }
+
+TEST_CASE("Digital input modes")
+{
+    CHECK(weft::isDigitalInput(weft::PinMode::DigitalIn));
+    CHECK(weft::isDigitalInput(weft::PinMode::DigitalInPullUp));
+    CHECK(weft::isDigitalInput(weft::PinMode::DigitalInPullDown));
+    CHECK_FALSE(weft::isDigitalInput(weft::PinMode::Unused));
+    CHECK_FALSE(weft::isDigitalInput(weft::PinMode::AnalogIn));
+}
