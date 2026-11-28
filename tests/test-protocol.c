@@ -33,7 +33,7 @@ static int g_failures = 0;
 static void
 test_crc8_known_vectors(void)
 {
-    CHECK_EQ(weft_crc8("123456789", 9), 0xF4); /* CRC-8 (poly 0x07) check value */
+    CHECK_EQ(weft_crc8("123456789", 9), 0xF4); /* CRC-8/SMBUS check value */
     CHECK_EQ(weft_crc8("", 0), 0x00);
     const uint8_t zero = 0, one = 1;
     CHECK_EQ(weft_crc8(&zero, 1), 0x00);
@@ -59,8 +59,7 @@ test_cobs_primitives(void)
     CHECK_EQ(dec_len, 4u);
     CHECK_EQ(memcmp(dec, in2, 4), 0);
 
-    /* 254 non-zero bytes: exactly one full block, no phantom zero, no extra
-     * code byte */
+    /* 254 non-zero bytes: exactly one full block, no phantom zero, no extra code byte */
     static uint8_t run[254], enc[300], back[300];
     memset(run, 0xAA, sizeof(run));
     const size_t enc_len = weft_cobs_encode(enc, sizeof(enc), run, sizeof(run));
@@ -95,7 +94,7 @@ push_all(WeftDecoder *d, const uint8_t *frame, size_t n)
     for (size_t i = 0; i < n; i++) {
         const bool r = weft_decoder_push(d, frame[i]);
         if (r && i != n - 1)
-            return false; /* completed early: something is wrong */
+            return false; /* completed early */
         done = r;
     }
     return done;
@@ -233,8 +232,7 @@ test_randomized_stream(void)
         for (uint16_t i = 0; i < len; i++)
             payload[i] = (rand() % 3 == 0) ? 0 : (uint8_t)rand();
 
-        /* garbage before the frame, sometimes without any delimiter of its own
-         */
+        /* garbage before the frame, sometimes without a delimiter of its own */
         if (rand() % 4 == 0) {
             const int g = rand() % 40;
             for (int i = 0; i < g; i++)

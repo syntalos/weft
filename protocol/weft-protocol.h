@@ -5,32 +5,38 @@
  */
 
 /**
- * Weft wire protocol - shared between the Pico firmware and the Syntalos weft-io module.
+ * Weft wire protocol, shared by the firmware and libweft.
  *
  * Framing (all integers little-endian):
  *
  *   0x00  [ TYPE u8 | SEQ u8 | PAYLOAD[len] | CRC8 ]  --COBS-->  ...bytes...  0x00
  *
- * The frame body is COBS-encoded (Consistent Overhead Byte Stuffing) and enclosed in zero
- * bytes, so a zero byte is always a frame boundary: a receiver resyncs at the next one after
- * any garbage, and garbage can never merge into the frame that follows it. A lone 0x00 is a
- * harmless "flush" byte. CRC-8 (poly 0x07, init 0x00) covers TYPE, SEQ and PAYLOAD. The
- * transport (USB CDC-ACM) is reliable, the CRC only guards against stale bytes and
- * programming errors.
+ * The frame body is COBS-encoded and enclosed in zero bytes, so a receiver resyncs at the next
+ * zero byte after garbage. A lone 0x00 is a no-op flush byte. CRC-8/SMBUS (poly 0x07, init 0x00)
+ * covers TYPE, SEQ and PAYLOAD. The transport (USB CDC-ACM) is reliable, the CRC only guards
+ * against stale bytes and programming errors.
+ *
+ * The board only sees received data once a USB transfer ends with a short packet. A host write
+ * must therefore not end on a full 64-byte packet unless more data follows. libweft appends a
+ * 0x00 flush byte to such writes.
  *
  * Every request from the host is answered with exactly one reply, ACK or NACK unless noted
  * otherwise in WeftMsgType. SEQ is chosen by the host for requests and echoed in the
- * reply. Unsolicited device messages (stream data, logs) carry a rolling device counter as
- * SEQ instead; replies and unsolicited messages never share a message type, so the type alone
- * tells them apart.
+ * reply. Unsolicited device messages (stream data, logs) carry a rolling device counter as SEQ,
+ * which only advances for messages that were sent, so a gap means a message got lost on the way.
+ * Replies and unsolicited messages never share a message type.
+ *
+ * Versioning: IDENT_REQ, IDENT_REPLY and the leading proto_major/proto_minor bytes of the
+ * IDENT_REPLY payload stay the same across protocol major versions, so a host can always check
+ * compatibility before it sends anything else.
  *
  * Sessions: STREAM_START opens a session, RESET or stopping all streams closes it. If the host
- * closes the port (DTR drop) while a session is active, the board resets all pins to a safe
- * state. Outside a session, opening/closing the port does nothing, so other programs probing
- * the port cannot disturb a configured board.
+ * closes the port (DTR drop) while a session is active, the board resets all pins and streams
+ * like RESET does. Outside a session, opening or closing the port has no effect (e.g. when other
+ * programs probe it).
  *
- * Device timestamps (t_*_us, exec_at_us) are microseconds since device boot, taken from the
- * 1 MHz hardware timer, which is derived from the crystal oscillator.
+ * Device timestamps (t_*_us, exec_at_us) are microseconds since boot, from the 1 MHz hardware
+ * timer (crystal-derived).
  */
 
 #ifndef WEFT_PROTOCOL_H
@@ -60,7 +66,6 @@ extern "C" {
 #define WEFT_USB_PID     0x000A
 #define WEFT_USB_PRODUCT "Syntalos Weft"
 
-/* MSVC lacks GNU attributes; on Windows, use clang-cl or MinGW */
 #if defined(_MSC_VER) && !defined(__clang__)
 #error "The Weft protocol code needs GCC or Clang (on Windows: clang-cl or MinGW)"
 #endif
@@ -134,7 +139,8 @@ typedef enum {
 typedef enum {
     WEFT_PINF_REPORT_RISING = 1u << 0,
     WEFT_PINF_REPORT_FALLING = 1u << 1,
-    WEFT_PINF_REPORT_INITIAL = 1u << 2, /* emit a snapshot event right after configuration */
+    /* emit a level snapshot when the digital stream starts, or right away if it already runs */
+    WEFT_PINF_REPORT_INITIAL = 1u << 2,
 } WeftPinFlags;
 
 /* flags in WeftMsgDigitalEvent.flags */
@@ -234,8 +240,8 @@ typedef struct WEFT_PACKED {
 /*
  * Channels in adc_ext_channel_mask can only be read if their pin is configured as analog
  * input. The remaining ones (temperature sensor, board-internal signals like VSYS) can always
- * be read. While the ADC stream runs, the reply carries the most recent streamed value of a
- * streamed channel, and other channels are BUSY.
+ * be read. While the ADC stream runs, a streamed channel returns its most recent streamed value
+ * (BUSY until the first block is complete), and other channels are BUSY.
  */
 typedef struct WEFT_PACKED {
     uint8_t channel;
@@ -254,10 +260,7 @@ typedef struct WEFT_PACKED {
     uint8_t mask; /* WeftStreamMask, non-zero and without unknown bits */
 } WeftMsgStream;
 
-/*
- * RESET and REBOOT_BOOTSEL have drastic effects, so they carry a magic value in
- * addition to the CRC: a stray frame that happens to decode can never trigger them.
- */
+/* RESET and REBOOT_BOOTSEL need this magic value, so a stray frame does not trigger them */
 #define WEFT_RESET_MAGIC 0x54464557u /* "WEFT" */
 
 typedef struct WEFT_PACKED {

@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-/* CRC-8, polynomial 0x07, init 0x00, no reflection, no final XOR */
+/* lookup table for CRC-8/SMBUS */
 /* clang-format off */
 static const uint8_t crc8_table[256] = {
     0x00, 0x07, 0x0E, 0x09, 0x1C, 0x1B, 0x12, 0x15, 0x38, 0x3F, 0x36, 0x31, 0x24, 0x23, 0x2A, 0x2D,
@@ -112,7 +112,7 @@ weft_frame_encode(uint8_t *out, size_t out_cap, uint8_t type, uint8_t seq, const
     const size_t raw_len = 2u + len;
     raw[raw_len] = weft_crc8(raw, raw_len);
 
-    /* leading delimiter: terminates any garbage that may precede this frame */
+    /* leading delimiter, ends any garbage before this frame */
     out[0] = 0;
     const size_t n = weft_cobs_encode(&out[1], out_cap - 2, raw, raw_len + 1);
     if (n == 0)

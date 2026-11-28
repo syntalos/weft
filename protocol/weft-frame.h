@@ -6,13 +6,7 @@
 
 /**
  * Weft frame codec: COBS framing, CRC-8 and an incremental decoder.
- * Plain C without dynamic allocation, shared by the firmware and the host module.
- *
- * A frame is [TYPE, SEQ, PAYLOAD..., CRC8] encoded with COBS (Consistent Overhead Byte
- * Stuffing) and delimited by 0x00 bytes before and after. Since no byte inside a frame can
- * be zero, any zero byte is an unambiguous frame boundary: a receiver that starts listening
- * in the middle of a stream, or after garbage, is in sync again at the next zero byte, and
- * the leading delimiter makes sure preceding garbage never merges into a frame.
+ * No dynamic allocation, used by the firmware and libweft.
  */
 
 #ifndef WEFT_FRAME_H
@@ -28,9 +22,7 @@
 extern "C" {
 #endif
 
-/**
- * CRC-8 with polynomial 0x07 and initial value 0x00 (CRC-8/SMBUS style, no reflection).
- */
+/** CRC-8/SMBUS: polynomial 0x07, init 0x00, no reflection, no final XOR. */
 uint8_t weft_crc8(const void *data, size_t len);
 
 /**
