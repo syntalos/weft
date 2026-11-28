@@ -7,7 +7,6 @@
 #include "scopeview.h"
 
 #include <QPainter>
-#include <QPainterPath>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -19,7 +18,6 @@ namespace
 {
 
 constexpr int REDRAW_INTERVAL_MS = 33;
-constexpr double ADC_FULL_SCALE = 4096;
 
 } // namespace
 
@@ -56,8 +54,8 @@ void ScopeView::append(const AnalogChunk &chunk)
         auto &samples = m_samples[c];
         const auto &values = chunk.values[static_cast<qsizetype>(c)];
         for (qsizetype r = 0; r < chunk.times.size(); r++)
-            samples.emplace_back(chunk.times[r], values[r]);
-        while (!samples.empty() && samples.front().x() < oldest)
+            samples.push_back({chunk.times[r], static_cast<double>(values[r])});
+        while (!samples.empty() && samples.front().t < oldest)
             samples.pop_front();
     }
     m_lastT = chunk.times.back();
@@ -90,44 +88,34 @@ void ScopeView::paintEvent(QPaintEvent *)
         return;
     }
 
-    const QFontMetrics fm = fontMetrics();
-    const int lineHeight = fm.height();
-    const QRect plot = rect().adjusted(
-        fm.horizontalAdvance(QStringLiteral("4000")) + lineHeight + 14,
-        lineHeight + 12,
-        -12,
-        -(2 * lineHeight + 14));
-    if (plot.width() < 20 || plot.height() < 20)
+    const int lineHeight = fontMetrics().height();
+    const QRect plot = Plot::plotArea(this, fontMetrics().horizontalAdvance(QStringLiteral("4000")));
+    if (plot.isEmpty())
         return;
 
+    const double fullScale = weft::ADC_FULL_SCALE;
     const double t1 = std::max(m_lastT, m_windowS);
     const double t0 = t1 - m_windowS;
-    const auto toX = [&](double t) {
-        return plot.left() + (t - t0) / m_windowS * plot.width();
-    };
-    const auto toY = [&](double v) {
-        return plot.bottom() - v / ADC_FULL_SCALE * plot.height();
+    const auto toPoint = [&](const Sample &s) {
+        return QPointF(
+            plot.left() + (s.t - t0) / m_windowS * plot.width(),
+            plot.bottom() - s.value / fullScale * plot.height());
     };
 
     // grid and tick labels
     const QColor grid = Plot::gridColor(this);
     const QColor label = palette().color(QPalette::Text);
-    p.setFont(font());
-    const auto yTicks = Plot::niceTicks(0, ADC_FULL_SCALE, std::max(2, plot.height() / (3 * lineHeight)));
-    for (const double v : yTicks) {
-        const int y = static_cast<int>(std::lround(toY(v)));
-        p.setPen(grid);
-        p.drawLine(plot.left(), y, plot.right(), y);
-        p.setPen(label);
-        p.drawText(
-            QRect(0, y - lineHeight / 2, plot.left() - 6, lineHeight),
-            Qt::AlignRight | Qt::AlignVCenter,
-            QString::number(v, 'f', 0));
-    }
+    Plot::drawYGrid(
+        p,
+        this,
+        plot,
+        Plot::niceTicks(0, fullScale, std::max(2, plot.height() / (3 * lineHeight))),
+        0,
+        fullScale);
     const auto xTicks = Plot::niceTicks(t0, t1, std::max(2, plot.width() / 110));
     const int xDecimals = xTicks.size() > 1 ? Plot::decimalsFor(xTicks[1] - xTicks[0]) : 1;
     for (const double t : xTicks) {
-        const int x = static_cast<int>(std::lround(toX(t)));
+        const int x = static_cast<int>(std::lround(toPoint({t, 0}).x()));
         p.setPen(grid);
         p.drawLine(x, plot.top(), x, plot.bottom());
         p.setPen(label);
@@ -139,55 +127,53 @@ void ScopeView::paintEvent(QPaintEvent *)
     p.setPen(grid);
     p.drawRect(plot);
 
-    // axis titles and legend
-    p.setPen(label);
-    p.drawText(
-        QRect(plot.left(), plot.bottom() + lineHeight + 8, plot.width(), lineHeight),
-        Qt::AlignHCenter,
-        tr("Device time (s)"));
-    p.save();
-    p.translate(4, plot.center().y());
-    p.rotate(-90);
-    p.drawText(QRect(-plot.height() / 2, 0, plot.height(), lineHeight), Qt::AlignHCenter, tr("ADC counts"));
-    p.restore();
+    Plot::drawAxisTitles(p, this, plot, tr("Device time (s)"), tr("ADC counts"));
     QList<std::pair<QString, QColor>> legend;
     for (int c = 0; c < m_names.size(); c++)
         legend.append({m_names[c], Plot::seriesColor(c)});
-    Plot::drawLegend(p, QRect(plot.left(), 6, plot.width(), lineHeight), legend);
+    Plot::drawLegend(p, plot, legend);
 
-    // the signals; with more samples than pixels, draw the extremes of each pixel column
+    // the signals
     p.setClipRect(plot);
     p.setRenderHint(QPainter::Antialiasing);
     const double secondsPerPixel = m_windowS / plot.width();
     for (size_t c = 0; c < m_samples.size(); c++) {
-        const auto &samples = m_samples[c];
-        if (samples.empty())
-            continue;
         QPolygonF line;
-        if (static_cast<double>(samples.size()) <= 2.0 * plot.width()) {
-            line.reserve(static_cast<qsizetype>(samples.size()));
-            for (const auto &s : samples)
-                line.append(QPointF(toX(s.x()), toY(s.y())));
-        } else {
-            line.reserve(2 * plot.width());
-            auto it = samples.begin();
-            while (it != samples.end()) {
-                const double columnEnd = (std::floor((it->x() - t0) / secondsPerPixel) + 1) * secondsPerPixel + t0;
-                auto lo = it, hi = it;
-                for (; it != samples.end() && it->x() < columnEnd; ++it) {
-                    if (it->y() < lo->y())
-                        lo = it;
-                    if (it->y() > hi->y())
-                        hi = it;
-                }
-                const auto &first = lo->x() <= hi->x() ? *lo : *hi;
-                const auto &second = lo->x() <= hi->x() ? *hi : *lo;
-                line.append(QPointF(toX(first.x()), toY(first.y())));
-                if (lo != hi)
-                    line.append(QPointF(toX(second.x()), toY(second.y())));
-            }
-        }
+        for (const auto &s : visibleSamples(m_samples[c], t0, secondsPerPixel, plot.width()))
+            line.append(toPoint(s));
         p.setPen(QPen(Plot::seriesColor(static_cast<int>(c)), 1.5));
         p.drawPolyline(line);
     }
+}
+
+std::vector<ScopeView::Sample> ScopeView::visibleSamples(
+    const std::deque<Sample> &samples,
+    double t0,
+    double secondsPerPixel,
+    int columns)
+{
+    if (samples.size() <= 2 * static_cast<size_t>(columns))
+        return {samples.begin(), samples.end()};
+
+    const auto columnOf = [&](const Sample &s) {
+        return static_cast<int64_t>(std::floor((s.t - t0) / secondsPerPixel));
+    };
+    std::vector<Sample> visible;
+    visible.reserve(2 * static_cast<size_t>(columns) + 2);
+    for (auto it = samples.begin(); it != samples.end();) {
+        const int64_t column = columnOf(*it);
+        auto lo = it, hi = it;
+        for (; it != samples.end() && columnOf(*it) == column; ++it) {
+            if (it->value < lo->value)
+                lo = it;
+            if (it->value > hi->value)
+                hi = it;
+        }
+        if (hi < lo)
+            std::swap(lo, hi);
+        visible.push_back(*lo);
+        if (lo != hi)
+            visible.push_back(*hi);
+    }
+    return visible;
 }

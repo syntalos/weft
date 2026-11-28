@@ -21,20 +21,29 @@ QString formatNumber(double value, int decimals)
     return locale.toString(value, 'f', decimals);
 }
 
-QList<double> niceTicks(double min, double max, int maxTicks)
+double niceStep(double range, int maxTicks)
 {
-    QList<double> ticks;
-    if (!(max > min) || maxTicks < 1)
-        return ticks;
-
-    const double rough = (max - min) / maxTicks;
+    const double rough = range / maxTicks;
     const double magnitude = std::pow(10.0, std::floor(std::log10(rough)));
     const double normalized = rough / magnitude;
-    const double step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
+    return (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
+}
 
+QList<double> ticks(double min, double max, double step)
+{
+    QList<double> ticks;
+    if (!(step > 0))
+        return ticks;
     for (double t = std::ceil(min / step) * step; t <= max + step * 1e-9; t += step)
         ticks.append(std::abs(t) < step * 1e-9 ? 0.0 : t);
     return ticks;
+}
+
+QList<double> niceTicks(double min, double max, int maxTicks)
+{
+    if (!(max > min) || maxTicks < 1)
+        return {};
+    return ticks(min, max, niceStep(max - min, maxTicks));
 }
 
 int decimalsFor(double step)
@@ -66,18 +75,62 @@ QColor gridColor(const QWidget *widget)
     return color;
 }
 
-void drawLegend(QPainter &painter, const QRect &area, const QList<std::pair<QString, QColor>> &entries)
+QRect plotArea(const QWidget *widget, int yLabelWidth)
+{
+    const int lineHeight = widget->fontMetrics().height();
+    const QRect plot = widget->rect()
+                           .adjusted(yLabelWidth + lineHeight + 14, lineHeight + 12, -12, -(2 * lineHeight + 14));
+    return plot.width() < 20 || plot.height() < 20 ? QRect() : plot;
+}
+
+void drawYGrid(
+    QPainter &painter,
+    const QWidget *widget,
+    const QRect &plot,
+    const QList<double> &ticks,
+    double yMin,
+    double yMax)
+{
+    const int lineHeight = painter.fontMetrics().height();
+    const QColor grid = gridColor(widget);
+    const QColor label = widget->palette().color(QPalette::Text);
+    for (const double v : ticks) {
+        const int y = static_cast<int>(std::lround(plot.bottom() - (v - yMin) / (yMax - yMin) * plot.height()));
+        painter.setPen(grid);
+        painter.drawLine(plot.left(), y, plot.right(), y);
+        painter.setPen(label);
+        painter.drawText(
+            QRect(0, y - lineHeight / 2, plot.left() - 6, lineHeight),
+            Qt::AlignRight | Qt::AlignVCenter,
+            QString::number(v, 'f', 0));
+    }
+}
+
+void drawAxisTitles(QPainter &painter, const QWidget *widget, const QRect &plot, const QString &x, const QString &y)
+{
+    const int lineHeight = painter.fontMetrics().height();
+    painter.setPen(widget->palette().color(QPalette::Text));
+    painter.drawText(QRect(plot.left(), plot.bottom() + lineHeight + 8, plot.width(), lineHeight), Qt::AlignHCenter, x);
+    painter.save();
+    painter.translate(4, plot.center().y());
+    painter.rotate(-90);
+    painter.drawText(QRect(-plot.height() / 2, 0, plot.height(), lineHeight), Qt::AlignHCenter, y);
+    painter.restore();
+}
+
+void drawLegend(QPainter &painter, const QRect &plot, const QList<std::pair<QString, QColor>> &entries)
 {
     const QFontMetrics fm = painter.fontMetrics();
     const int box = fm.height() * 2 / 3;
-    int x = area.right();
+    const int top = 6;
+    int x = plot.right();
     for (auto it = entries.crbegin(); it != entries.crend(); ++it) {
         const int textWidth = fm.horizontalAdvance(it->first);
         x -= textWidth;
         painter.setPen(it->second);
-        painter.drawText(QPoint(x, area.top() + fm.ascent()), it->first);
+        painter.drawText(QPoint(x, top + fm.ascent()), it->first);
         x -= box + 4;
-        painter.fillRect(QRect(x, area.top() + (fm.height() - box) / 2, box, box), it->second);
+        painter.fillRect(QRect(x, top + (fm.height() - box) / 2, box, box), it->second);
         x -= 16;
     }
 }

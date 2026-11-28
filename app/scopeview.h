@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include <QPointF>
 #include <QStringList>
 #include <QTimer>
 #include <QWidget>
@@ -39,8 +38,23 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    struct Sample {
+        double t;     ///< device time in seconds
+        double value; ///< ADC counts
+    };
+
+    /**
+     * The samples to draw: all of @p samples if there are at most 2 * @p columns, otherwise
+     * the minimum and maximum of each pixel column, in time order.
+     */
+    static std::vector<Sample> visibleSamples(
+        const std::deque<Sample> &samples,
+        double t0,
+        double secondsPerPixel,
+        int columns);
+
     QStringList m_names;
-    std::vector<std::deque<QPointF>> m_samples;
+    std::vector<std::deque<Sample>> m_samples;
     double m_windowS{2.0};
     double m_lastT{0};
     bool m_dirty{false};
