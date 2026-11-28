@@ -31,9 +31,6 @@ WeftPinMode weft_pins_get_mode(uint pin);
  */
 WeftError weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t param);
 
-/** Switch the pins of all given ADC channels to analog input. */
-WeftError weft_pins_claim_adc(uint16_t channel_mask);
-
 /** Return all pins to WEFT_PIN_UNUSED (input with the default pull-down) and disable reporting. */
 void weft_pins_reset_all(void);
 

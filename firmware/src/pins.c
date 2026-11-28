@@ -251,12 +251,6 @@ weft_pins_get_mode(uint pin)
     return g_pins[pin].mode;
 }
 
-static bool
-wf_pin_has_adc(uint pin)
-{
-    return pin >= ADC_BASE_PIN && pin < ADC_BASE_PIN + NUM_ADC_CHANNELS - 1;
-}
-
 static void
 wf_pin_release(uint pin)
 {
@@ -292,7 +286,7 @@ wf_check_mode(uint pin, WeftPinMode mode, uint32_t param)
         return WEFT_ERROR_BAD_MODE;
     if (WEFT_PIN_IS_LED(pin) && mode != WEFT_PIN_UNUSED && mode != WEFT_PIN_DOUT && mode != WEFT_PIN_PWM)
         return WEFT_ERROR_BAD_MODE;
-    if (mode == WEFT_PIN_AIN && !wf_pin_has_adc(pin))
+    if (mode == WEFT_PIN_AIN && !weft_adc_pin_has_channel(pin))
         return WEFT_ERROR_PIN_NOT_ADC;
     if (weft_adc_stream_uses_pin(pin))
         return WEFT_ERROR_BUSY;
@@ -357,25 +351,6 @@ weft_pins_set_mode(uint pin, WeftPinMode mode, WeftPinFlags flags, uint32_t para
     default:
         /* WEFT_PIN_UNUSED: released above */
         break;
-    }
-    return WEFT_ERROR_NONE;
-}
-
-WeftError
-weft_pins_claim_adc(uint16_t channel_mask)
-{
-    for (uint ch = 0; ch < NUM_ADC_CHANNELS - 1; ch++) {
-        if ((channel_mask & (1u << ch)) == 0)
-            continue;
-        const WeftError err = wf_check_mode(ADC_BASE_PIN + ch, WEFT_PIN_AIN, 0);
-        if (err != WEFT_ERROR_NONE)
-            return err;
-    }
-
-    for (uint ch = 0; ch < NUM_ADC_CHANNELS - 1; ch++) {
-        const uint pin = ADC_BASE_PIN + ch;
-        if ((channel_mask & (1u << ch)) != 0 && g_pins[pin].mode != WEFT_PIN_AIN)
-            weft_pins_set_mode(pin, WEFT_PIN_AIN, 0, 0);
     }
     return WEFT_ERROR_NONE;
 }

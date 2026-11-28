@@ -141,9 +141,7 @@ static WeftError
 wf_set_adc(const WeftMsgSetAdc *m)
 {
     const WeftError err = weft_adc_stream_configure(m->channel_mask, m->period_ns, m->block_samples);
-    if (err != WEFT_ERROR_NONE)
-        return err;
-    return weft_pins_claim_adc(m->channel_mask);
+    return err;
 }
 
 static WeftError

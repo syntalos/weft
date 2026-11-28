@@ -209,7 +209,8 @@ typedef struct WEFT_PACKED {
 
 /*
  * Configures the ADC stream. The pins of all selected channels are switched to analog
- * input. Rejected with BUSY while the ADC stream runs.
+ * input. Rejected with BUSY while the ADC stream runs. If one of the pins is reconfigured
+ * afterwards, STREAM_START with the ADC stream fails with PIN_NOT_ADC.
  *
  * The board picks the period closest to period_ns that it can sample at, and answers with
  * ADC_CONFIG. Periods shorter than channels × 10⁹ / adc_max_rate ns (rounded down) are

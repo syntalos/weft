@@ -10,22 +10,33 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "hardware/adc.h"
 #include "pico/types.h"
 
 #include "weft-protocol.h"
 
 void weft_adc_stream_init(void);
 
+/** True if GPIO @p pin is wired to an ADC channel (all but the temperature sensor are). */
+static inline bool weft_adc_pin_has_channel(uint pin)
+{
+    return pin >= ADC_BASE_PIN && pin < ADC_BASE_PIN + ADC_TEMPERATURE_CHANNEL_NUM;
+}
+
 /** Mask of the ADC channels on host-configurable pins, the others are internal (temperature sensor, VSYS). */
 uint16_t weft_adc_ext_channel_mask(void);
 
 /**
- * Configure the continuous acquisition: channel set, per-channel period and block size.
+ * Configure the continuous acquisition and switch the channels' pins to analog input.
  * Rejected while running. block_samples == 0 selects a block of about 10 ms of data.
- * The pins of the channels are not touched, see weft_pins_claim_adc().
  */
 WeftError weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t block_samples);
 
+/**
+ * Start the configured acquisition. Fails with WEFT_ERROR_NOT_SUPPORTED if nothing is configured,
+ * with WEFT_ERROR_PIN_NOT_ADC if one of the configured pins is no longer an analog input, and
+ * with WEFT_ERROR_NO_ALARM_SLOT if timer mode gets no alarm.
+ */
 WeftError weft_adc_stream_start(void);
 void weft_adc_stream_stop(void);
 

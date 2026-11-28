@@ -33,7 +33,6 @@
 #include "pins.h"
 #include "weft-adc.h"
 
-#define WEFT_ADC_TEMP_CHANNEL (NUM_ADC_CHANNELS - 1)
 #define WEFT_BLOCK_TARGET_US 10000 /* auto block size: ~10 ms of data */
 #define WEFT_DMA_MIN_BLOCK_ROWS 8  /* keeps the DMA interrupt rate sane at very high rates */
 
@@ -207,14 +206,14 @@ uint16_t
 weft_adc_ext_channel_mask(void)
 {
     /* GPIO channels minus weft_pins_reserved_mask(), e.g. GPIO 29 (VSYS on the Pico) */
-    const uint16_t gpio_channels = (uint16_t)((1u << WEFT_ADC_TEMP_CHANNEL) - 1u);
+    const uint16_t gpio_channels = (uint16_t)((1u << ADC_TEMPERATURE_CHANNEL_NUM) - 1u);
     return gpio_channels & (uint16_t)~(weft_pins_reserved_mask() >> ADC_BASE_PIN);
 }
 
 bool
 weft_adc_stream_uses_pin(uint pin)
 {
-    if (!g_running || pin < ADC_BASE_PIN || pin >= ADC_BASE_PIN + WEFT_ADC_TEMP_CHANNEL)
+    if (!g_running || !weft_adc_pin_has_channel(pin))
         return false;
     return (g_mask & (1u << (pin - ADC_BASE_PIN))) != 0;
 }
@@ -243,6 +242,13 @@ weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t bl
     if (rows < 1)
         rows = 1;
 
+    /* switch the pins of channel_mask to analog input, can not fail as the mask was checked above */
+    for (uint ch = 0; ch < ADC_TEMPERATURE_CHANNEL_NUM; ch++) {
+        const uint pin = ADC_BASE_PIN + ch;
+        if ((channel_mask & (1u << ch)) != 0 && weft_pins_get_mode(pin) != WEFT_PIN_AIN)
+            weft_pins_set_mode(pin, WEFT_PIN_AIN, 0, 0);
+    }
+
     g_timing = timing;
     g_mask = channel_mask;
     g_nchan = 0;
@@ -263,6 +269,10 @@ weft_adc_stream_start(void)
         return WEFT_ERROR_NOT_SUPPORTED;
     if (g_running)
         return WEFT_ERROR_NONE;
+    for (uint c = 0; c < g_nchan; c++) {
+        if (weft_pins_get_mode(ADC_BASE_PIN + g_channels[c]) != WEFT_PIN_AIN)
+            return WEFT_ERROR_PIN_NOT_ADC;
+    }
 
     g_ready[0] = g_ready[1] = false;
     g_next_block_idx = 0;
@@ -376,14 +386,14 @@ weft_adc_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
         return WEFT_ERROR_NONE;
     }
 
-    if (channel == WEFT_ADC_TEMP_CHANNEL)
+    if (channel == ADC_TEMPERATURE_CHANNEL_NUM)
         adc_set_temp_sensor_enabled(true);
     else if (internal)
         adc_gpio_init(ADC_BASE_PIN + channel); /* reserved pin with a board signal, e.g. VSYS */
     adc_select_input(channel);
     *value = adc_read();
     *t_us = time_us_64();
-    if (channel == WEFT_ADC_TEMP_CHANNEL)
+    if (channel == ADC_TEMPERATURE_CHANNEL_NUM)
         adc_set_temp_sensor_enabled(false);
     return WEFT_ERROR_NONE;
 }
