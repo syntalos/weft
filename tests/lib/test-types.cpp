@@ -154,6 +154,7 @@ weft::BoardInfo pico2Info()
     info.adcChannelCount = 5;
     info.adcExtChannelMask = 0x7;
     info.reservedPinMask = (1ull << 23) | (1ull << 24) | (1ull << 29);
+    info.ledPin = 25;
     info.sysClockHz = 150'000'000;
     info.adcMaxRate = 350'000;
     info.pwmMinFreqHz = 9;
@@ -177,6 +178,31 @@ TEST_CASE("ADC rate limit")
     CHECK(validate(weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 5714}, info).has_value());
     CHECK_FALSE(validate(weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 5713}, info).has_value());
     CHECK_FALSE(validate(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 0}, info).has_value());
+}
+
+TEST_CASE("Pin modes a board supports")
+{
+    auto info = pico2Info();
+    CHECK(info.supportsMode(2, weft::PinMode::DigitalIn));
+    CHECK(info.supportsMode(26, weft::PinMode::AnalogIn));
+    CHECK_FALSE(info.supportsMode(2, weft::PinMode::AnalogIn));
+    CHECK_FALSE(info.supportsMode(23, weft::PinMode::DigitalOut)); // reserved
+    CHECK_FALSE(info.supportsMode(30, weft::PinMode::DigitalOut)); // does not exist
+    CHECK_FALSE(info.supportsMode(2, static_cast<weft::PinMode>(42)));
+
+    // the LED pin is an output only
+    CHECK(info.supportsMode(25, weft::PinMode::Unused));
+    CHECK(info.supportsMode(25, weft::PinMode::DigitalOut));
+    CHECK(info.supportsMode(25, weft::PinMode::Pwm));
+    CHECK_FALSE(info.supportsMode(25, weft::PinMode::DigitalIn));
+    CHECK_FALSE(info.supportsMode(25, weft::PinMode::DigitalInPullUp));
+    CHECK_FALSE(validate(weft::CmdSetPinMode{.pin = 25, .mode = weft::PinMode::DigitalIn}, info).has_value());
+    CHECK(validate(weft::CmdSetPinMode{.pin = 25, .mode = weft::PinMode::DigitalOut}, info).has_value());
+    CHECK(validate(weft::CmdSetPinMode{.pin = 25, .mode = weft::PinMode::Pwm}, info).has_value());
+
+    // without ledPin, GPIO 25 is like any other pin
+    info.ledPin.reset();
+    CHECK(info.supportsMode(25, weft::PinMode::DigitalIn));
 }
 
 TEST_CASE("PWM frequency range")

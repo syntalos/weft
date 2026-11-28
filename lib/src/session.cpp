@@ -209,6 +209,8 @@ BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
     info.adcMaxRate = r.adc_max_rate;
     info.pwmMinFreqHz = r.pwm_min_freq_hz;
     info.pwmMaxFreqHz = r.pwm_max_freq_hz;
+    if (r.led_pin != WEFT_PIN_NONE)
+        info.ledPin = r.led_pin;
     return info;
 }
 

@@ -667,6 +667,27 @@ TEST_CASE("The host clock can be replaced per session")
     CHECK(session.deviceToHostUs(board.deviceNowUs()) == clock.now + SHIFT_US);
 }
 
+TEST_CASE_METHOD(Fixture, "The LED pin is read from IDENT replies")
+{
+    SECTION("a board with an LED")
+    {
+        REQUIRE(session.send(weft::CmdIdentify{}));
+        roundTrip();
+        REQUIRE(session.boardInfo().has_value());
+        CHECK(session.boardInfo()->ledPin == 25u);
+    }
+
+    SECTION("a board without an LED")
+    {
+        board.ident.led_pin = WEFT_PIN_NONE;
+        REQUIRE(session.send(weft::CmdIdentify{}));
+        roundTrip();
+        REQUIRE(session.boardInfo().has_value());
+        CHECK_FALSE(session.boardInfo()->ledPin.has_value());
+        CHECK(session.send(weft::CmdSetPinMode{.pin = 25, .mode = weft::PinMode::DigitalIn}).has_value());
+    }
+}
+
 TEST_CASE_METHOD(Fixture, "SET_ADC is answered with the board's timing")
 {
     SECTION("the board rejects streams faster than it can carry")

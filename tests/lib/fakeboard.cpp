@@ -62,6 +62,7 @@ FakeBoard::FakeBoard(FakeClock &clock)
     ident.pwm_slices = 12;
     ident.max_payload = WEFT_MAX_PAYLOAD;
     ident.adc_base_pin = 26;
+    ident.led_pin = 25;
     const uint8_t uid[8] = {0xE6, 0x61, 0x38, 0x52, 0x83, 0x2A, 0x9C, 0x2B};
     std::memcpy(ident.unique_id, uid, sizeof(uid));
     std::strncpy(ident.board, "pico2", sizeof(ident.board));

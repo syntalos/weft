@@ -78,6 +78,9 @@ Result<void> validate(const Command &command, const BoardInfo &board)
                     return invalid(std::format("GPIO {}: unknown pin mode {}", c.pin, static_cast<unsigned>(c.mode)));
                 if (c.mode == PinMode::AnalogIn && !board.adcChannelOfPin(c.pin).has_value())
                     return invalid(std::format("GPIO {} can not be an analog input", c.pin));
+                if (!board.supportsMode(c.pin, c.mode))
+                    return invalid(
+                        std::format("GPIO {} drives the on-board LED and can not be {}", c.pin, toString(c.mode)));
                 if (c.mode == PinMode::Pwm)
                     return validatePwmFrequency(c.pin, c.pwmFreqHz != 0 ? c.pwmFreqHz : DEFAULT_PWM_FREQ_HZ, board);
                 return {};

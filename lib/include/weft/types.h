@@ -145,6 +145,10 @@ struct BoardInfo {
     unsigned pwmSlices{0};
     unsigned maxPayload{0};
 
+    /// GPIO of the on-board LED, which only accepts PinMode::Unused, DigitalOut and Pwm.
+    /// Nothing if the board has no LED on a GPIO.
+    std::optional<unsigned> ledPin{};
+
     unsigned adcBasePin{0};        ///< GPIO of ADC channel 0
     unsigned adcChannelCount{0};   ///< all channels, including internal ones like the temperature sensor
     uint16_t adcExtChannelMask{0}; ///< channels on GPIO pins, usable as analog inputs and for streaming
@@ -170,6 +174,9 @@ struct BoardInfo {
 
     /** ADC channel of a pin that can be an analog input, or nothing. */
     std::optional<unsigned> adcChannelOfPin(unsigned gpio) const;
+
+    /** True if @p mode can be set on @p gpio: the pin exists, is not reserved, and supports the mode. */
+    bool supportsMode(unsigned gpio, PinMode mode) const;
 };
 
 /**

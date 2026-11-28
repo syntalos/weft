@@ -22,6 +22,7 @@ static_assert(PROTOCOL_VERSION_MAJOR == WEFT_PROTO_VERSION_MAJOR);
 static_assert(PROTOCOL_VERSION_MINOR == WEFT_PROTO_VERSION_MINOR);
 static_assert(USB_VID == WEFT_USB_VID && USB_PID == WEFT_USB_PID);
 static_assert(DEFAULT_PWM_FREQ_HZ == WEFT_PWM_DEFAULT_FREQ_HZ);
+static_assert(WEFT_PIN_NONE == 0xFF);
 
 template<typename E>
 constexpr unsigned wire(E value)
@@ -130,6 +131,17 @@ double PwmTiming::frequencyHz() const
     if (periodTicks == 0)
         return 0;
     return static_cast<double>(ticksPerS) / periodTicks;
+}
+
+bool BoardInfo::supportsMode(unsigned gpio, PinMode mode) const
+{
+    if (gpio >= gpioCount || isReserved(gpio) || mode > PinMode::Pwm)
+        return false;
+    if (ledPin.has_value() && gpio == *ledPin)
+        return mode == PinMode::Unused || mode == PinMode::DigitalOut || mode == PinMode::Pwm;
+    if (mode == PinMode::AnalogIn)
+        return adcChannelOfPin(gpio).has_value();
+    return true;
 }
 
 double maxAdcRateHz(const BoardInfo &board, uint16_t channelMask)
