@@ -49,6 +49,7 @@ FakeBoard::FakeBoard(FakeClock &clock)
     std::strncpy(ident.board, "pico2", sizeof(ident.board));
     ident.sys_clock_hz = 150000000;
     ident.reserved_pin_mask = (1ull << 23) | (1ull << 24) | (1ull << 29);
+    ident.adc_max_rate = 350000;
 }
 
 void FakeBoard::receive(std::span<const std::byte> data)
@@ -275,7 +276,7 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
         const auto t = weft_adc_timing_for(m.period_ns, nchan);
         if (m.channel_mask == 0 || (m.channel_mask & ~ident.adc_ext_channel_mask) != 0) {
             nack(seq, type, WEFT_ERROR_PIN_NOT_ADC);
-        } else if (!t.valid) {
+        } else if (m.period_ns < uint64_t{nchan} * 1'000'000'000u / ident.adc_max_rate || !t.valid) {
             nack(seq, type, WEFT_ERROR_BAD_RATE);
         } else {
             for (unsigned ch = 0; ch < 16; ch++) {
@@ -283,7 +284,12 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
                     m_modes[ident.adc_base_pin + ch] = WEFT_PIN_AIN;
             }
             m_adcMask = m.channel_mask;
-            ack(seq, type);
+            WeftMsgAdcConfig r{};
+            r.period_ticks = t.period_ticks;
+            r.ticks_per_us = WEFT_ADC_TICKS_PER_US;
+            r.column_ticks = t.column_ticks;
+            r.period_ns = t.period_ns;
+            emit(WEFT_MSG_ADC_CONFIG, seq, &r, sizeof(r));
         }
         return;
     }

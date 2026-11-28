@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <format>
 #include <thread>
 
@@ -124,17 +123,6 @@ Result<void> validate(const BoardConfig &config, const BoardInfo &board)
                 "Analog channels 0x{:x} can not be streamed by this board (available: 0x{:x})",
                 adc.channelMask & ~board.adcExtChannelMask,
                 board.adcExtChannelMask));
-
-    const auto nchan = static_cast<unsigned>(std::popcount(adc.channelMask));
-    if (!adcTimingFor(adc.periodNs, nchan).has_value())
-        return invalid(
-            std::format(
-                "A sampling period of {} ns is too short for {} analog channel(s); the ADC can do at most {:.0f} Hz "
-                "per "
-                "channel",
-                adc.periodNs,
-                nchan,
-                maxAdcRateHz(nchan)));
 
     // SET_ADC claims the pins of all streamed channels
     for (const auto &p : config.pins) {

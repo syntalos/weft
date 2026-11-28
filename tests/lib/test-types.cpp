@@ -9,30 +9,32 @@
 #include <weft/weft.h>
 
 #include "messages-private.h"
-#include "weft-adc.h"
 
-TEST_CASE("ADC timing agrees with the firmware's computation")
+TEST_CASE("ADC timing in the board's ticks")
 {
-    struct Case {
-        uint32_t periodNs;
-        unsigned nchan;
-    };
-    for (const auto c : {Case{2000, 1}, Case{1000000, 1}, Case{1000000, 3}, Case{333333, 3}, Case{40000, 2}}) {
-        const auto ours = weft::adcTimingFor(c.periodNs, c.nchan);
-        const auto theirs = weft_adc_timing_for(c.periodNs, c.nchan);
-        REQUIRE(ours.has_value() == theirs.valid);
-        CHECK(ours->periodNs == theirs.period_ns);
-        CHECK(ours->periodTicks == theirs.period_ticks);
-        for (const uint64_t row : {0ull, 1ull, 7ull, 123456ull})
-            CHECK(ours->rowOffsetUs(row) == weft_adc_row_offset_us(&theirs, row));
-    }
+    // 2.5 µs per row, the second column 0.75 µs after the first
+    const weft::AdcTiming timing{.periodTicks = 10, .ticksPerUs = 4, .columnTicks = 3, .periodNs = 2500};
+    CHECK(timing.rateHz() == 400000.0);
+    CHECK(timing.rowOffsetUs(0) == 0);
+    CHECK(timing.rowOffsetUs(1) == 3); // 2.5 µs, rounded half up
+    CHECK(timing.rowOffsetUs(2) == 5);
+    CHECK(timing.rowOffsetUs(1000) == 2500);
+    CHECK(timing.sampleOffsetUs(0, 1) == 1);
+    CHECK(timing.sampleOffsetUs(0, 2) == 2);
+    CHECK(timing.sampleOffsetUs(1, 1) == 3);
+    CHECK(timing.sampleOffsetUs(1, 0) == timing.rowOffsetUs(1));
 
-    // two channels need 4 µs per row at least
-    CHECK_FALSE(weft::adcTimingFor(1000, 2).has_value());
-    CHECK(weft::maxAdcRateHz(1) == 500000.0);
-    CHECK(weft::maxAdcRateHz(2) == 250000.0);
-    CHECK(weft::maxAdcRateHz(0) == 0.0);
-    CHECK(weft::adcTimingFor(1000000, 1)->rateHz() == 1000.0);
+    // a Pico asked for 2023 ns gets 24859 ticks of 1/12288 µs (2023.031 ns) and reports periodNs = 2023,
+    // so after about an hour, multiplying the rounded period is off by 55 ms
+    const weft::AdcTiming pico{.periodTicks = 24859, .ticksPerUs = 12288, .columnTicks = 24859, .periodNs = 2023};
+    const uint64_t rowsPerHour = 1'800'000'000;
+    CHECK(pico.rowOffsetUs(rowsPerHour) == 3'641'455'078);
+    CHECK(pico.rowOffsetUs(rowsPerHour) - rowsPerHour * pico.periodNs / 1000 > 55'000);
+
+    // a default AdcTiming has no ticks, so rateHz() and all offsets are 0
+    const weft::AdcTiming none;
+    CHECK(none.rateHz() == 0.0);
+    CHECK(none.sampleOffsetUs(5, 1) == 0);
 }
 
 TEST_CASE("BoardInfo helpers")
@@ -96,4 +98,73 @@ TEST_CASE("Digital input modes")
     CHECK(weft::isDigitalInput(weft::PinMode::DigitalInPullDown));
     CHECK_FALSE(weft::isDigitalInput(weft::PinMode::Unused));
     CHECK_FALSE(weft::isDigitalInput(weft::PinMode::AnalogIn));
+}
+
+TEST_CASE("Times of single ADC samples")
+{
+    // 2 channels at 1 kHz as a Pico reports them, spread evenly over the period
+    const weft::AdcTiming spread{
+        .periodTicks = 12'288'000,
+        .ticksPerUs = 12288,
+        .columnTicks = 6'144'000,
+        .periodNs = 1'000'000,
+    };
+    CHECK(spread.sampleOffsetUs(0, 0) == 0);
+    CHECK(spread.sampleOffsetUs(0, 1) == 500);
+    CHECK(spread.sampleOffsetUs(3, 1) == 3500);
+    CHECK(spread.sampleOffsetUs(7, 0) == spread.rowOffsetUs(7));
+
+    // 2 channels at 0.5 Hz, which a Pico converts back to back, 2 µs apart
+    const weft::AdcTiming burst{
+        .periodTicks = 2'000'000ull * 12288,
+        .ticksPerUs = 12288,
+        .columnTicks = 24576,
+        .periodNs = 2'000'000'000,
+    };
+    CHECK(burst.sampleOffsetUs(0, 1) == 2);
+    CHECK(burst.sampleOffsetUs(1, 1) == 2'000'002);
+
+    // without timing, an AdcBlock spreads the channels evenly over periodNs
+    weft::AdcBlock block;
+    block.channelMask = 0x3;
+    block.channelCount = 2;
+    block.tFirstUs = 10'000;
+    block.periodNs = 1'000'000;
+    CHECK(block.sampleTimeUs(2, 1) == 12'500);
+    block.timing = spread;
+    CHECK(block.sampleTimeUs(2, 1) == 12'500);
+    CHECK(block.rowTimeUs(2) == block.sampleTimeUs(2, 0));
+
+    block.periodNs = burst.periodNs;
+    block.timing = burst;
+    CHECK(block.sampleTimeUs(1, 1) == 10'000 + 2'000'002);
+}
+
+namespace
+{
+
+weft::BoardInfo pico2Info()
+{
+    weft::BoardInfo info;
+    info.protoMajor = weft::PROTOCOL_VERSION_MAJOR;
+    info.protoMinor = weft::PROTOCOL_VERSION_MINOR;
+    info.gpioCount = 30;
+    info.adcBasePin = 26;
+    info.adcChannelCount = 5;
+    info.adcExtChannelMask = 0x7;
+    info.reservedPinMask = (1ull << 23) | (1ull << 24) | (1ull << 29);
+    info.sysClockHz = 150'000'000;
+    info.adcMaxRate = 350'000;
+    return info;
+}
+
+} // namespace
+
+TEST_CASE("ADC rate limit")
+{
+    const auto info = pico2Info();
+    // the channels share adcMaxRate
+    CHECK(weft::maxAdcRateHz(info, 0x1) == 350000.0);
+    CHECK(weft::maxAdcRateHz(info, 0x5) == 175000.0);
+    CHECK(weft::maxAdcRateHz(info, 0) == 0.0);
 }

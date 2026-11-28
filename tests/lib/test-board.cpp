@@ -132,7 +132,6 @@ TEST_CASE_METHOD(Fixture, "validate() catches configurations the board can not d
     check({.pins = {{.pin = 12, .mode = static_cast<weft::PinMode>(42)}}}, "unknown pin mode");
     check({.adc = weft::CmdSetAdc{.channelMask = 0, .periodNs = 1000000}}, "No analog channels");
     check({.adc = weft::CmdSetAdc{.channelMask = 0x8, .periodNs = 1000000}}, "can not be streamed");
-    check({.adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000}}, "too short");
     check(
         {.pins = {{.pin = 27, .mode = weft::PinMode::DigitalOut}},
          .adc = weft::CmdSetAdc{.channelMask = 0x3, .periodNs = 1000000}},

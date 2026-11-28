@@ -29,7 +29,8 @@ add_executable(test-lib
     lib/test-session.cpp
     lib/test-types.cpp
 )
-# the simulated board speaks the protocol with the C codec, like the firmware does
+# lib/src has the library internals the tests use (e.g. setHostClock(), ClockFilter), and firmware/src has
+# weft-adc.h and weft-pwm.h, so the simulated board picks ADC and PWM timing like the firmware
 target_include_directories(test-lib PRIVATE ../lib/src ../firmware/src)
 target_link_libraries(test-lib PRIVATE weft::weft weft-protocol Catch2::Catch2WithMain)
 add_test(NAME lib COMMAND test-lib)

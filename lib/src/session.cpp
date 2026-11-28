@@ -19,7 +19,6 @@
 #include "clockfilter-private.h"
 #include "messages-private.h"
 #include "weft-private.h"
-#include "weft-adc.h"
 #include "weft-frame.h"
 #include "weft-protocol.h"
 
@@ -207,6 +206,7 @@ BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
     info.adcBasePin = r.adc_base_pin;
     info.adcChannelCount = r.adc_channel_count;
     info.adcExtChannelMask = r.adc_ext_channel_mask;
+    info.adcMaxRate = r.adc_max_rate;
     return info;
 }
 
@@ -217,16 +217,18 @@ std::string rejectionReason(uint8_t code)
     return std::string(toString(static_cast<DeviceError>(code)));
 }
 
+/// ADC configuration the board accepted
+struct AdcConfig {
+    AdcTiming timing;
+    uint16_t mask{0};
+};
+
 struct PendingRequest {
     bool active{false};
     WeftMsgType type{WEFT_MSG_NONE};
     Command command{}; // unused for pings
     uint64_t tag{0};
     int64_t sentUs{0};
-
-    // SET_ADC: what the board will use once it accepts the request
-    std::optional<AdcTiming> adcTiming;
-    uint16_t adcMask{0};
 
     std::string describe() const
     {
@@ -276,8 +278,7 @@ public:
     SessionStats stats;
 
     // ADC configuration the board accepted last
-    std::optional<AdcTiming> adcTiming;
-    uint16_t adcMask{0};
+    std::optional<AdcConfig> adc;
 
     size_t pendingBytes() const
     {
@@ -314,7 +315,7 @@ public:
         return std::nullopt;
     }
 
-    Result<RequestId> queue(const EncodedRequest &req, uint64_t tag, PendingRequest extra = {})
+    Result<uint8_t> queue(const EncodedRequest &req)
     {
         const size_t maxSize = WEFT_ENCODED_MAX(req.len);
         if (pendingBytes() + maxSize + 1 > opts.maxPendingOutput)
@@ -344,13 +345,9 @@ public:
         if (pendingBytes() % USB_PACKET_SIZE == 0)
             out.push_back(std::byte{0});
 
-        extra.active = true;
-        extra.type = req.type;
-        extra.tag = tag;
-        extra.sentUs = now();
-        pending[seq] = std::move(extra);
+        pending[seq] = PendingRequest{.active = true, .type = req.type, .sentUs = now()};
         inFlight++;
-        return static_cast<RequestId>(seq);
+        return seq;
     }
 
     Result<RequestId> queuePing()
@@ -358,7 +355,10 @@ public:
         EncodedRequest req;
         req.type = WEFT_MSG_PING;
         req.set(WeftMsgPing{static_cast<uint64_t>(now())});
-        return queue(req, 0);
+        const auto seq = queue(req);
+        if (!seq)
+            return std::unexpected(seq.error());
+        return static_cast<RequestId>(*seq);
     }
 
     /// the waiting request @p seq of type @p request, nullptr if none (the reply then counts as unmatched)
@@ -377,13 +377,13 @@ public:
         PendingRequest req = std::exchange(pending[seq], PendingRequest{});
         inFlight--;
 
-        if (result.has_value() && req.type == WEFT_MSG_SET_ADC) {
-            adcTiming = req.adcTiming;
-            adcMask = req.adcMask;
-        } else if (result.has_value() && req.type == WEFT_MSG_RESET) {
-            adcTiming.reset();
-            adcMask = 0;
-        }
+        if (result.has_value() && req.type == WEFT_MSG_SET_ADC)
+            adc = AdcConfig{
+                .timing = std::get<AdcTiming>(*result),
+                .mask = std::get<CmdSetAdc>(req.command).channelMask,
+            };
+        else if (result.has_value() && req.type == WEFT_MSG_RESET)
+            adc.reset();
         if (req.type == WEFT_MSG_PING)
             return;
 
@@ -471,8 +471,8 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         block.rowCount = h.sample_count / nchan;
         block.tFirstUs = h.t_first_us;
         block.periodNs = h.period_ns;
-        if (adcTiming.has_value() && h.channel_mask == adcMask && h.period_ns == adcTiming->periodNs)
-            block.periodTicks = adcTiming->periodTicks;
+        if (adc.has_value() && h.channel_mask == adc->mask && h.period_ns == adc->timing.periodNs)
+            block.timing = adc->timing;
         block.droppedBefore = h.dropped_blocks;
         block.samples = std::span(reinterpret_cast<const std::byte *>(payload + sizeof(h)), dataSize);
 
@@ -567,6 +567,23 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         return;
     }
 
+    case WEFT_MSG_ADC_CONFIG: {
+        WeftMsgAdcConfig m;
+        if (!readPayload(payload, len, m) || m.ticks_per_us == 0 || m.period_ticks == 0)
+            break;
+        if (takePending(seq, WEFT_MSG_SET_ADC))
+            finish(
+                seq,
+                handler,
+                AdcTiming{
+                    .periodTicks = m.period_ticks,
+                    .ticksPerUs = m.ticks_per_us,
+                    .columnTicks = m.column_ticks,
+                    .periodNs = m.period_ns,
+                });
+        return;
+    }
+
     default:
         break;
     }
@@ -595,20 +612,19 @@ void Session::reset()
     d->clock.reset();
     d->board.reset();
     d->stats = SessionStats{};
-    d->adcTiming.reset();
-    d->adcMask = 0;
+    d->adc.reset();
 }
 
 Result<RequestId> Session::send(const Command &command, uint64_t tag)
 {
-    const auto req = encode(command);
-    PendingRequest extra;
-    extra.command = command;
-    if (const auto *adc = std::get_if<CmdSetAdc>(&command)) {
-        extra.adcTiming = adcTimingFor(adc->periodNs, static_cast<unsigned>(std::popcount(adc->channelMask)));
-        extra.adcMask = adc->channelMask;
-    }
-    return d->queue(req, tag, std::move(extra));
+    const auto seq = d->queue(encode(command));
+    if (!seq)
+        return std::unexpected(seq.error());
+
+    auto &req = d->pending[*seq];
+    req.command = command;
+    req.tag = tag;
+    return static_cast<RequestId>(*seq);
 }
 
 Result<RequestId> Session::sendPing()

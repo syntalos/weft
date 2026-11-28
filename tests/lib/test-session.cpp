@@ -188,6 +188,7 @@ TEST_CASE_METHOD(Fixture, "IDENT replies are parsed and kept")
     CHECK(info.serialNumber() == "E6613852832A9C2B");
     CHECK(info.gpioCount == 30);
     CHECK(info.adcExtChannelMask == 0x7);
+    CHECK(info.adcMaxRate == 350000);
     CHECK(info.isReserved(29));
     CHECK(std::holds_alternative<weft::BoardInfo>(*handler.replies.at(0).result));
 }
@@ -241,41 +242,52 @@ TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
 {
     // 3 channels at 3 kHz, the per-channel period is not a whole number of nanoseconds
     const uint32_t requestedNs = 333333;
-    const auto timing = weft_adc_timing_for(requestedNs, 3);
-    REQUIRE(timing.valid);
+    const auto expected = weft_adc_timing_for(requestedNs, 3);
+    REQUIRE(expected.valid);
 
     const std::vector<uint16_t> samples = {1, 2, 3, 4, 5, 6};
 
     SECTION("before SET_ADC, the reported period is used")
     {
-        board.emitAdcBlock(0x7, timing.period_ns, 1000, samples, 2);
+        board.emitAdcBlock(0x7, expected.period_ns, 1000, samples, 2);
         deliver();
         REQUIRE(handler.blocks.size() == 1);
-        CHECK(handler.blocks[0].info.periodTicks == 0);
-        CHECK(handler.blocks[0].rowTimes[1] == 1000 + (timing.period_ns + 500) / 1000);
+        CHECK_FALSE(handler.blocks[0].info.timing.has_value());
+        CHECK(handler.blocks[0].rowTimes[1] == 1000 + (expected.period_ns + 500) / 1000);
     }
 
-    SECTION("after SET_ADC, the exact period is used")
+    SECTION("after SET_ADC, the period from the board's answer is used")
     {
         REQUIRE(session.send(weft::CmdSetAdc{.channelMask = 0x7, .periodNs = requestedNs}));
         roundTrip();
-        REQUIRE(handler.replies.at(0).result.has_value());
+        REQUIRE(lastReply().result.has_value());
+        const auto &timing = std::get<weft::AdcTiming>(*lastReply().result);
+        CHECK(timing.periodTicks == expected.period_ticks);
+        CHECK(timing.ticksPerUs == WEFT_ADC_TICKS_PER_US);
+        CHECK(timing.columnTicks == expected.column_ticks);
+        CHECK(timing.periodNs == expected.period_ns);
 
         const uint64_t tFirst = 123456789;
-        board.emitAdcBlock(0x7, timing.period_ns, tFirst, samples, 2);
+        board.emitAdcBlock(0x7, expected.period_ns, tFirst, samples, 2);
         deliver();
         REQUIRE(handler.blocks.size() == 1);
         const auto &b = handler.blocks[0];
-        CHECK(b.info.periodTicks == timing.period_ticks);
+        REQUIRE(b.info.timing.has_value());
+        CHECK(b.info.timing->periodTicks == expected.period_ticks);
         for (size_t r = 0; r < b.rows.size(); r++)
-            CHECK(b.rowTimes[r] == tFirst + weft_adc_row_offset_us(&timing, r));
+            CHECK(b.rowTimes[r] == tFirst + timing.rowOffsetUs(r));
+
+        // blocks with another channel mask get no timing
+        board.emitAdcBlock(0x3, expected.period_ns, tFirst, {1, 2});
+        deliver();
+        CHECK_FALSE(handler.blocks.at(1).info.timing.has_value());
 
         // a RESET clears the ADC configuration
         REQUIRE(session.send(weft::CmdReset{}));
         roundTrip();
-        board.emitAdcBlock(0x7, timing.period_ns, tFirst, samples);
+        board.emitAdcBlock(0x7, expected.period_ns, tFirst, samples);
         deliver();
-        CHECK(handler.blocks.at(1).info.periodTicks == 0);
+        CHECK_FALSE(handler.blocks.at(2).info.timing.has_value());
     }
 
     const auto &b = handler.blocks.at(0);
@@ -615,4 +627,31 @@ TEST_CASE("The host clock can be replaced per session")
     REQUIRE(handler.pingExchanges.size() == 10);
     CHECK(handler.pingExchanges[0].sample.offsetUs == FakeBoard::DEVICE_OFFSET_US - SHIFT_US);
     CHECK(session.deviceToHostUs(board.deviceNowUs()) == clock.now + SHIFT_US);
+}
+
+TEST_CASE_METHOD(Fixture, "SET_ADC is answered with the board's timing")
+{
+    SECTION("the board rejects streams faster than it can carry")
+    {
+        REQUIRE(session.send(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 2000}));
+        roundTrip();
+        REQUIRE_FALSE(lastReply().result.has_value());
+        CHECK(lastReply().result.error().deviceError == weft::DeviceError::BadRate);
+    }
+
+    SECTION("a timing without a tick unit is malformed")
+    {
+        board.silent = true;
+        const auto id = session.send(weft::CmdSetAdc{.channelMask = 0x1, .periodNs = 1000000});
+        REQUIRE(id.has_value());
+        transmit(session, board);
+        WeftMsgAdcConfig config{};
+        config.period_ticks = 12288000;
+        config.period_ns = 1000000;
+        board.emit(WEFT_MSG_ADC_CONFIG, static_cast<uint8_t>(*id), &config, sizeof(config));
+        deliver();
+        CHECK(handler.replies.empty());
+        CHECK(session.stats().malformedMessages == 1);
+        CHECK(session.requestsInFlight() == 1);
+    }
 }

@@ -151,9 +151,19 @@ std::string toString(const Command &command)
 
 uint64_t AdcBlock::rowTimeUs(size_t row) const
 {
-    if (periodTicks > 0)
-        return tFirstUs + AdcTiming{.periodNs = periodNs, .periodTicks = periodTicks}.rowOffsetUs(row);
+    if (timing.has_value())
+        return tFirstUs + timing->rowOffsetUs(row);
     return tFirstUs + (static_cast<uint64_t>(row) * periodNs + 500u) / 1000u;
+}
+
+uint64_t AdcBlock::sampleTimeUs(size_t row, unsigned column) const
+{
+    if (timing.has_value())
+        return tFirstUs + timing->sampleOffsetUs(row, column);
+    // no exact timing, assume the channels are spread evenly over the period
+    const uint64_t periodNs64 = periodNs;
+    const uint64_t offsetNs = row * periodNs64 + (channelCount > 0 ? column * periodNs64 / channelCount : 0);
+    return tFirstUs + (offsetNs + 500u) / 1000u;
 }
 
 unsigned AdcBlock::columnChannel(unsigned column) const

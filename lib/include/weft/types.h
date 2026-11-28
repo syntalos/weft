@@ -32,6 +32,9 @@ inline constexpr uint16_t USB_VID = 0x2E8A;
 inline constexpr uint16_t USB_PID = 0x000A;
 inline constexpr std::string_view USB_PRODUCT = "Syntalos Weft";
 
+/// ADC readings are 12 bit, from 0 to ADC_FULL_SCALE - 1.
+inline constexpr unsigned ADC_FULL_SCALE = 4096;
+
 /**
  * Reason the board gave for rejecting a request (NACK).
  */
@@ -132,7 +135,7 @@ struct BoardInfo {
     Chip chip{Chip::Unknown};
     std::string boardName{}; ///< e.g. "pico2"
     std::array<uint8_t, 8> uniqueId{};
-    uint32_t sysClockHz{0};
+    uint32_t sysClockHz{0}; ///< for information, the board reports the timings that depend on it
 
     unsigned gpioCount{0};
     uint64_t reservedPinMask{0}; ///< pins the board refuses to configure
@@ -141,7 +144,9 @@ struct BoardInfo {
 
     unsigned adcBasePin{0};        ///< GPIO of ADC channel 0
     unsigned adcChannelCount{0};   ///< all channels, including internal ones like the temperature sensor
-    uint16_t adcExtChannelMask{0}; ///< channels on configurable pins, usable as analog inputs and for streaming
+    uint16_t adcExtChannelMask{0}; ///< channels on GPIO pins, usable as analog inputs and for streaming
+    /// ADC samples per second the board can stream without loss, summed over the streamed channels, see maxAdcRateHz().
+    uint32_t adcMaxRate{0};
 
     /** The unique ID as upper-case hex string, which is also the USB serial number. */
     std::string serialNumber() const;
@@ -162,28 +167,32 @@ struct BoardInfo {
 };
 
 /**
- * Sampling timing the board actually uses for a requested ADC rate.
+ * Sampling timing the board uses for the ADC stream, sent in answer to CmdSetAdc.
  *
- * Host and firmware compute this with the same code (protocol/weft-adc.h), so both agree
- * exactly on the period the hardware produces.
+ * Times are in ticks of 1 / ticksPerUs µs, a unit the board chooses so that its periods are
+ * exact. Within a row, the channels are converted one after another, so later columns are
+ * sampled later.
  */
 struct AdcTiming {
+    uint64_t periodTicks{0}; ///< exact per-channel period
+    uint32_t ticksPerUs{0};
+    uint32_t columnTicks{0}; ///< time between the samples of two neighbouring columns of a row
     uint32_t periodNs{0};    ///< per-channel period, rounded to whole nanoseconds
-    uint64_t periodTicks{0}; ///< exact per-channel period in 1/12288 µs (1/256 ADC clock cycle)
 
     double rateHz() const;
 
     /** Time of a sample row relative to the first one, without accumulating rounding errors. */
     uint64_t rowOffsetUs(uint64_t row) const;
+
+    /** Time of the sample in @p column of row @p row relative to the first row. */
+    uint64_t sampleOffsetUs(uint64_t row, unsigned column) const;
 };
 
 /**
- * Timing for a requested per-channel sampling period, or nothing if the ADC is too slow for it.
+ * Highest per-channel sampling rate the channels in @p channelMask can be streamed at, which is
+ * BoardInfo::adcMaxRate divided by the number of channels. 0 if @p channelMask is empty.
  */
-std::optional<AdcTiming> adcTimingFor(uint32_t requestedPeriodNs, unsigned channelCount);
-
-/** Highest per-channel sampling rate the ADC can do with this many channels. */
-double maxAdcRateHz(unsigned channelCount);
+double maxAdcRateHz(const BoardInfo &board, uint16_t channelMask);
 
 /**
  * True if a serial port's USB product description belongs to a Weft board.

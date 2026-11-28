@@ -157,7 +157,7 @@ class RecordingHandler : public weft::SessionHandler
 {
 public:
     struct Block {
-        weft::AdcBlock info; ///< samples is not valid anymore, use the copy
+        weft::AdcBlock info; ///< samples is cleared, use rows
         std::vector<std::vector<uint16_t>> rows;
         std::vector<uint64_t> rowTimes;
     };

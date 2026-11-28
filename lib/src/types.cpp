@@ -7,10 +7,10 @@
 #include "weft/types.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <format>
 
-#include "weft-adc.h"
 #include "weft-protocol.h"
 
 namespace weft
@@ -107,30 +107,29 @@ double AdcTiming::rateHz() const
 {
     if (periodTicks == 0)
         return 0;
-    return 1e6 * WEFT_ADC_TICKS_PER_US / static_cast<double>(periodTicks);
+    return 1e6 * ticksPerUs / static_cast<double>(periodTicks);
 }
 
 uint64_t AdcTiming::rowOffsetUs(uint64_t row) const
 {
-    WeftAdcTiming t{};
-    t.period_ticks = periodTicks;
-    return weft_adc_row_offset_us(&t, row);
+    return sampleOffsetUs(row, 0);
 }
 
-std::optional<AdcTiming> adcTimingFor(uint32_t requestedPeriodNs, unsigned channelCount)
+uint64_t AdcTiming::sampleOffsetUs(uint64_t row, unsigned column) const
 {
-    const auto t = weft_adc_timing_for(requestedPeriodNs, channelCount);
-    if (!t.valid)
-        return std::nullopt;
-    return AdcTiming{.periodNs = t.period_ns, .periodTicks = t.period_ticks};
-}
-
-double maxAdcRateHz(unsigned channelCount)
-{
-    if (channelCount == 0)
+    if (ticksPerUs == 0)
         return 0;
-    // back-to-back conversions, round-robin over all channels
-    return static_cast<double>(WEFT_ADC_CLOCK_HZ) / (WEFT_ADC_MIN_CYCLES * channelCount);
+    // in ticks first, so the rounding error does not grow with the row
+    const uint64_t ticks = row * periodTicks + static_cast<uint64_t>(column) * columnTicks;
+    return (ticks + ticksPerUs / 2) / ticksPerUs;
+}
+
+double maxAdcRateHz(const BoardInfo &board, uint16_t channelMask)
+{
+    const auto nchan = std::popcount(channelMask);
+    if (nchan == 0)
+        return 0;
+    return static_cast<double>(board.adcMaxRate) / nchan;
 }
 
 bool isWeftPortDescription(std::string_view description)

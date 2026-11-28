@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <variant>
@@ -53,11 +54,18 @@ struct CmdSetPinMode {
     uint32_t pwmFreqHz{0};     ///< PWM: frequency, 0 = 1 kHz
 };
 
-/// Configure the ADC stream. The pins of all selected channels become analog inputs.
+/**
+ * Configure the ADC stream. The pins of all selected channels become analog inputs.
+ * Answered with the AdcTiming the board picked, which is as close to the requested period
+ * as the board can sample.
+ */
 struct CmdSetAdc {
     uint16_t channelMask{0};
-    uint32_t periodNs{0};     ///< per-channel sampling period
-    uint16_t blockSamples{0}; ///< samples per block, 0 = about 10 ms worth
+    uint32_t periodNs{0}; ///< requested per-channel sampling period, see maxAdcRateHz() for the limit
+
+    /// Requested samples per block over all channels, rounded down to whole rows and clamped
+    /// by the board; 0 = about 10 ms. AdcBlock::rowCount has the actual size.
+    uint16_t blockSamples{0};
 };
 
 struct CmdWriteDigital {
@@ -153,7 +161,7 @@ struct DigitalValue {
     uint64_t tDevUs{0};
 };
 
-using ReplyValue = std::variant<Ack, BoardInfo, AnalogValue, DigitalValue>;
+using ReplyValue = std::variant<Ack, BoardInfo, AnalogValue, DigitalValue, AdcTiming>;
 
 /**
  * The outcome of a request: its reply, or the reason it failed (e.g. a NACK or a timeout).
@@ -187,10 +195,10 @@ struct AdcBlock {
     uint16_t channelMask{0};
     unsigned channelCount{0};
     size_t rowCount{0};
-    uint64_t tFirstUs{0};      ///< device time of the first row
-    uint32_t periodNs{0};      ///< per-channel period as reported by the board
-    uint64_t periodTicks{0};   ///< exact period, if the session configured the ADC itself (0 otherwise)
-    uint16_t droppedBefore{0}; ///< blocks the board dropped since the previous one
+    uint64_t tFirstUs{0};              ///< device time of the first row
+    uint32_t periodNs{0};              ///< actual per-channel period, rounded to whole ns
+    std::optional<AdcTiming> timing{}; ///< exact timing from the CmdSetAdc reply, if this session configured the ADC
+    uint16_t droppedBefore{0};         ///< blocks the board dropped since the previous one, saturates at 65535
     std::span<const std::byte> samples{};
 
     uint16_t sample(size_t row, unsigned column) const
@@ -200,8 +208,15 @@ struct AdcBlock {
         return v;
     }
 
-    /** Device time of a row. */
+    /** Device time of a row, which is the time of its first column. */
     uint64_t rowTimeUs(size_t row) const;
+
+    /**
+     * Device time of a single sample. The channels of a row are converted one after another,
+     * see AdcTiming. If timing is unset, the samples of a row are assumed to be spread evenly
+     * over periodNs, which holds for all but the slowest rates.
+     */
+    uint64_t sampleTimeUs(size_t row, unsigned column) const;
 
     /** ADC channel number of a column. */
     unsigned columnChannel(unsigned column) const;
