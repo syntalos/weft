@@ -46,11 +46,11 @@ public:
 /**
  * Serial port to a board on Linux and other POSIX systems.
  *
- * Opened exclusively (keeps ModemManager away) and with HUPCL, so closing the port drops
- * DTR, which ends a streaming session on the board. For poll() loops, watch fd() and use the
- * non-blocking readAvailable() and writeSome(). readAvailable() just returns 0 once the board
- * was unplugged, so poll() loops have to check for POLLHUP and POLLERR, see weft.h. read()
- * fails with ErrorKind::Disconnected then.
+ * Opened with TIOCEXCL, so other unprivileged programs can not open it as well, and with
+ * HUPCL, so closing the port drops DTR, which ends a streaming session on the board. For poll()
+ * loops, watch fd() and use the non-blocking readAvailable() and writeSome(). readAvailable()
+ * just returns 0 once the board was unplugged, so poll() loops have to check for POLLHUP and
+ * POLLERR, see weft.h. read() fails with ErrorKind::Disconnected then.
  */
 class SerialPort final : public Transport
 {
@@ -63,7 +63,7 @@ public:
     /**
      * Open a port, e.g. "/dev/ttyACM0". A port that is still open is closed first.
      * Fails with ErrorKind::Busy if another program has the port open exclusively, e.g.
-     * ModemManager probing a board that was just plugged in.
+     * another Weft Workbench or weft-cli.
      */
     Result<void> open(const std::string &path);
     void close();

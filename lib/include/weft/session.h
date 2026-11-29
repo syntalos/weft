@@ -49,7 +49,8 @@ struct SessionStats {
     uint64_t malformedMessages{0}; ///< valid frames of an unknown type or with an unexpected payload
     uint64_t unmatchedReplies{0};  ///< replies to requests that are not (or no longer) waiting
     /// unsolicited messages (digital events, ADC blocks, logs, overflow notices) that did not
-    /// arrive intact, e.g. due to a CRC error, counted from gaps in their sequence numbers
+    /// arrive intact, counted from gaps in their sequence numbers. A lost message usually is
+    /// counted in crcErrors, framingErrors or malformedMessages as well, so don't sum them up.
     uint64_t lostFrames{0};
 
     uint64_t digitalEvents{0};

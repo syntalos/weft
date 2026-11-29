@@ -111,7 +111,7 @@ Result<void> SerialPort::open(const std::string &path)
         return std::unexpected(ioError(std::format("{} {}", what, path), err));
     };
 
-    // keep ModemManager & co. away
+    // other unprivileged openers get EBUSY, root (CAP_SYS_ADMIN) is not stopped by this
     if (::ioctl(fd, TIOCEXCL) != 0)
         return fail("Unable to get exclusive access to");
 
