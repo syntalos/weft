@@ -608,6 +608,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
         if (payload[0] != PROTOCOL_VERSION_MAJOR) {
             m.proto_major = payload[0];
             m.proto_minor = payload[1];
+            m.led_pin = WEFT_PIN_NONE;
         } else if (!readPayload(payload, len, m)) {
             break;
         }

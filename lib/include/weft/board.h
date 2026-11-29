@@ -90,7 +90,8 @@ public:
 
     /**
      * Validate @p config and send its requests in order, stopping at the first one that fails.
-     * Use it only after connect().
+     * Use it only after connect(). Fails with ErrorKind::Incompatible if the board speaks another
+     * protocol major version.
      */
     Result<void> configure(const BoardConfig &config);
 

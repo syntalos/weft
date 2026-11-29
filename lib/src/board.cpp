@@ -272,6 +272,13 @@ Result<void> Board::configure(const BoardConfig &config)
     if (!info.has_value())
         return std::unexpected(
             makeError(ErrorKind::InvalidArgument, "The board has to be connected before it can be configured"));
+    if (!info->isCompatible())
+        return std::unexpected(makeError(
+            ErrorKind::Incompatible,
+            std::format(
+                "The board speaks Weft protocol version {}.{}, it can not be configured",
+                info->protoMajor,
+                info->protoMinor)));
     if (auto r = validate(config, *info); !r)
         return r;
 

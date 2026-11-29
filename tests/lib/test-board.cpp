@@ -66,6 +66,16 @@ TEST_CASE_METHOD(Fixture, "connect() refuses boards with another protocol versio
     CHECK(info.error().kind == weft::ErrorKind::Incompatible);
     CHECK_THAT(info.error().message, ContainsSubstring("update the firmware"));
     CHECK(fake.requestsOfType(WEFT_MSG_RESET).empty());
+
+    // only the version is known, so configure() can not check anything against it
+    REQUIRE(board.session().boardInfo().has_value());
+    CHECK_FALSE(board.session().boardInfo()->ledPin.has_value());
+    weft::BoardConfig config;
+    config.pins.push_back(weft::CmdSetPinMode{.pin = 2, .mode = weft::PinMode::DigitalOut});
+    const auto configured = board.configure(config);
+    REQUIRE_FALSE(configured.has_value());
+    CHECK(configured.error().kind == weft::ErrorKind::Incompatible);
+    CHECK(fake.requestsOfType(WEFT_MSG_SET_PIN_MODE).empty());
 }
 
 TEST_CASE_METHOD(Fixture, "connect() gives up on a board that does not answer")
