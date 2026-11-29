@@ -120,7 +120,7 @@ typedef enum {
     WEFT_ERROR_PIN_NOT_PWM = 4,        /* pin is not configured as PWM output */
     WEFT_ERROR_PIN_NOT_ADC = 5,        /* no ADC channel for this pin or channel number, or pin is not in AIN mode */
     WEFT_ERROR_BAD_RATE = 6,           /* ADC sampling rate out of range */
-    WEFT_ERROR_PWM_SLICE_CONFLICT = 7, /* PWM frequency differs from another pin on the same slice */
+    WEFT_ERROR_PWM_SLICE_CONFLICT = 7, /* another pin on the slice runs at, or switches to, another frequency */
     WEFT_ERROR_NO_ALARM_SLOT = 8,      /* no free alarm, e.g. too many pending pulses or scheduled actions */
     WEFT_ERROR_BAD_LENGTH = 9,         /* payload length does not match the message type */
     WEFT_ERROR_UNKNOWN_TYPE = 10,      /* unknown message type */
@@ -251,8 +251,8 @@ typedef struct WEFT_PACKED {
     /*
      * New slice frequency in Hz, applied together with the duty (0 = keep the current one).
      * A non-zero freq_hz is checked like in SET_PIN_MODE, and the request is then answered with
-     * PWM_CONFIG. A scheduled frequency change is skipped if another PWM pin joined the slice
-     * in the meantime.
+     * PWM_CONFIG. While a scheduled frequency change is pending, no other pin can become a PWM
+     * output on that slice (PWM_SLICE_CONFLICT).
      */
     uint32_t freq_hz;
     uint64_t exec_at_us;

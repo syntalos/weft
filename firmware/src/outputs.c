@@ -131,6 +131,22 @@ wf_slice_apply_timing(uint slice, const WeftSliceTiming *t)
     }
 }
 
+/* true if another pin on the slice of @pin has a scheduled change to a new frequency */
+static bool
+wf_slice_change_pending(uint pin)
+{
+    const uint slice = wf_slice_of(pin);
+    bool pending = false;
+    const uint32_t irq_state = save_and_disable_interrupts();
+    for (uint i = 0; i < WEFT_SCHED_SLOTS && !pending; i++) {
+        const WeftOutputAction *a = &g_sched[i];
+        pending = a->used && a->pin != pin && wf_slice_of(a->pin) == slice && a->timing.freq_hz != 0
+                  && a->timing.freq_hz != g_slice_timing[slice].freq_hz;
+    }
+    restore_interrupts(irq_state);
+    return pending;
+}
+
 /* compute the timing for @pin at @freq_hz, unless other PWM pins on its slice run at a different frequency */
 static WeftError
 wf_slice_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
@@ -138,6 +154,10 @@ wf_slice_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
     const WeftError err = wf_slice_timing_for(freq_hz, t);
     if (err != WEFT_ERROR_NONE)
         return err;
+    /* the slice is about to change its frequency, the PWM_CONFIG reply would not hold. Checked
+     * first, as without a pending change no alarm can change the frequency behind our back */
+    if (wf_slice_change_pending(pin))
+        return WEFT_ERROR_PWM_SLICE_CONFLICT;
     if (wf_slice_has_other_pwm(pin) && g_slice_timing[wf_slice_of(pin)].freq_hz != freq_hz)
         return WEFT_ERROR_PWM_SLICE_CONFLICT;
     return WEFT_ERROR_NONE;
@@ -237,7 +257,7 @@ wf_execute(const WeftOutputAction *a)
 
     const uint32_t irq_state = save_and_disable_interrupts();
     if (a->timing.freq_hz != 0) {
-        /* don't change the frequency if another pin joined the slice since scheduling */
+        /* safeguard, wf_slice_prepare() keeps other pins off a slice with a pending frequency change */
         const uint slice = wf_slice_of(pin);
         if (g_slice_timing[slice].freq_hz != a->timing.freq_hz && !wf_slice_has_other_pwm(pin))
             wf_slice_apply_timing(slice, &a->timing);

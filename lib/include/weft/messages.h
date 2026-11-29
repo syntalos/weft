@@ -79,6 +79,8 @@ struct CmdWriteDigital {
 /**
  * Set the duty of a PWM output. Answered with the PwmTiming the board picked if a
  * frequency is given, with Ack otherwise.
+ * While a scheduled frequency change is pending, no other pin on the same PWM slice can
+ * become a PWM output (DeviceError::PwmSliceConflict).
  */
 struct CmdWritePwm {
     uint8_t pin{0};
