@@ -281,9 +281,10 @@ typedef struct WEFT_PACKED {
 
 /*
  * Channels in adc_ext_channel_mask can only be read if their pin is configured as analog
- * input. The remaining ones (temperature sensor, board-internal signals like VSYS) can always
- * be read. While the ADC stream runs, a streamed channel returns its most recent streamed value
- * (BUSY until the first block is complete), and other channels are BUSY.
+ * input. Of the remaining ones, the temperature sensor and VSYS can always be read, others
+ * are PIN_NOT_ADC (e.g. the VSYS pin on boards whose wireless chip uses it). While the ADC
+ * stream runs, a streamed channel returns its most recent streamed value (BUSY until the first
+ * block is complete), and other channels are BUSY.
  */
 typedef struct WEFT_PACKED {
     uint8_t channel;

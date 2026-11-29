@@ -395,6 +395,20 @@ weft_adc_stream_take_block(uint8_t *payload)
     return (uint16_t)(sizeof(hdr) + data_len);
 }
 
+/* internal channels with a signal we can measure */
+static bool
+wf_internal_channel_readable(uint channel)
+{
+    if (channel == ADC_TEMPERATURE_CHANNEL_NUM)
+        return true;
+#if defined(PICO_VSYS_PIN) && !(defined(CYW43_USES_VSYS_PIN) && CYW43_USES_VSYS_PIN)
+    /* on the wireless boards, the VSYS pin is the wireless chip's SPI clock */
+    if (channel == PICO_VSYS_PIN - ADC_BASE_PIN)
+        return true;
+#endif
+    return false;
+}
+
 WeftError
 weft_adc_stream_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
 {
@@ -402,6 +416,8 @@ weft_adc_stream_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
         return WEFT_ERROR_PIN_NOT_ADC;
     const uint16_t bit = (uint16_t)(1u << channel);
     const bool internal = (weft_adc_stream_ext_channel_mask() & bit) == 0;
+    if (internal && !wf_internal_channel_readable(channel))
+        return WEFT_ERROR_PIN_NOT_ADC;
     if (!internal && weft_pins_get_mode(ADC_BASE_PIN + channel) != WEFT_PIN_AIN)
         return WEFT_ERROR_PIN_NOT_ADC;
 
@@ -417,7 +433,7 @@ weft_adc_stream_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
     if (channel == ADC_TEMPERATURE_CHANNEL_NUM)
         adc_set_temp_sensor_enabled(true);
     else if (internal)
-        adc_gpio_init(ADC_BASE_PIN + channel); /* reserved pin with a board signal, e.g. VSYS */
+        adc_gpio_init(ADC_BASE_PIN + channel); /* reserved pin with a board signal, i.e. VSYS */
     adc_select_input(channel);
     *value = adc_read();
     *t_us = time_us_64();
