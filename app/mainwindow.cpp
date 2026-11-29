@@ -589,6 +589,7 @@ void MainWindow::boardClosed(const QString &note)
     m_adcAnswer.reset();
     m_loopbackRunning = false;
     m_pinTable->setBoard(std::nullopt);
+    m_rateSpin->setMaximum(ADC_RATE_FIELD_MAX);
     m_boardLabel->setText(tr("Not connected"));
     if (!note.isEmpty())
         showMessage(note, false);
