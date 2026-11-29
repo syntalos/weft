@@ -45,6 +45,10 @@ Result<void> validateStreams(Streams streams)
 
 Result<void> validatePwmFrequency(unsigned pin, uint32_t freqHz, const BoardInfo &board)
 {
+    // 0 means "default" or "keep" on the wire, which the optionals already express
+    if (freqHz == 0)
+        return invalid(std::format("GPIO {}: the PWM frequency must not be 0 Hz", pin));
+
     // same check as the board, skipped if the board reported no range
     const auto range = pwmFrequencyRange(board);
     if (range.maxHz > 0 && !range.contains(freqHz))

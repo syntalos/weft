@@ -245,8 +245,9 @@ bool repliesWithPwmTiming(const Command &command)
 {
     if (const auto *c = std::get_if<CmdSetPinMode>(&command))
         return c->mode == PinMode::Pwm;
+    // freq_hz 0 means "keep" on the wire, which the board answers with ACK
     if (const auto *c = std::get_if<CmdWritePwm>(&command))
-        return c->freqHz.has_value();
+        return c->freqHz.value_or(0) != 0;
     return false;
 }
 

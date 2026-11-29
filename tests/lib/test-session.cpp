@@ -844,6 +844,15 @@ TEST_CASE_METHOD(Fixture, "PWM frequency changes are answered with the board's t
         CHECK(lastReply().result.error().kind == weft::ErrorKind::BadReply);
     }
 
+    SECTION("a frequency of 0 keeps the frequency, as on the wire")
+    {
+        // not validated by the session, which has not seen the IDENT reply
+        REQUIRE(session.send(weft::CmdWritePwm{.pin = 12, .duty = 1, .freqHz = 0}));
+        roundTrip();
+        REQUIRE(lastReply().result.has_value());
+        CHECK(std::holds_alternative<weft::Ack>(*lastReply().result));
+    }
+
     SECTION("a timing for a request that changes no frequency is not taken")
     {
         board.silent = true;

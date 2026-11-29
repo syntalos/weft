@@ -227,11 +227,14 @@ TEST_CASE("PWM frequency range")
     CHECK_FALSE(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 75'000'001}, info).has_value());
     CHECK_FALSE(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 8}, info).has_value());
     CHECK(validate(weft::CmdWritePwm{.pin = 4, .duty = 1}, info).has_value()); // keeps the frequency
+    CHECK_FALSE(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 0}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdSetPinMode{.pin = 4, .mode = weft::PinMode::Pwm, .pwmFreqHz = 0}, info).has_value());
 
     // without a reported range, only the board checks
     info.pwmMinFreqHz = 0;
     info.pwmMaxFreqHz = 0;
     CHECK(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 1}, info).has_value());
+    CHECK_FALSE(validate(weft::CmdWritePwm{.pin = 4, .duty = 1, .freqHz = 0}, info).has_value());
 }
 
 TEST_CASE("PWM timing in the board's ticks")
