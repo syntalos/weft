@@ -81,8 +81,8 @@ wf_slice_freq_or_default(uint32_t freq_hz)
 static WeftError
 wf_slice_timing_for(uint32_t freq_hz, WeftSliceTiming *t)
 {
-    const WeftPwmTiming pt = weft_pwm_timing_for(clock_get_hz(clk_sys), freq_hz);
-    if (!pt.valid)
+    WeftPwmTiming pt;
+    if (!weft_pwm_timing_for(clock_get_hz(clk_sys), freq_hz, &pt))
         return WEFT_ERROR_BAD_VALUE;
 
     t->freq_hz = freq_hz;
@@ -159,11 +159,13 @@ void
 weft_outputs_pwm_config(uint32_t freq_hz, WeftMsgPwmConfig *config)
 {
     const uint32_t sys_clock_hz = clock_get_hz(clk_sys);
-    const WeftPwmTiming t = weft_pwm_timing_for(sys_clock_hz, wf_slice_freq_or_default(freq_hz));
+    /* only called for an accepted @freq_hz, so valid is just a safeguard */
+    WeftPwmTiming t = {0, 0};
+    const bool valid = weft_pwm_timing_for(sys_clock_hz, wf_slice_freq_or_default(freq_hz), &t);
     /* ticks of 1/16 system clock cycle (the divider resolution), so period_ticks is exact */
     config->ticks_per_s = (uint64_t)sys_clock_hz * 16u;
-    config->period_ticks = t.valid ? (uint32_t)t.div16 * ((uint32_t)t.wrap + 1u) : 0;
-    config->duty_steps = t.valid ? (uint32_t)t.wrap + 1u : 0;
+    config->period_ticks = valid ? (uint32_t)t.div16 * ((uint32_t)t.wrap + 1u) : 0;
+    config->duty_steps = valid ? (uint32_t)t.wrap + 1u : 0;
 }
 
 WeftError

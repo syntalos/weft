@@ -120,7 +120,7 @@ wf_dma_mode_start(void)
     adc_set_round_robin(g_mask);
     /* round robin starts at the selected input, so each block starts with the lowest channel */
     adc_select_input(g_channels[0]);
-    adc_hw->div = g_timing.div_reg;
+    adc_hw->div = g_timing.dma.div_reg;
     adc_fifo_setup(true, true, 1, false, false);
 
     dma_channel_start(g_dma_ch[0]);
@@ -177,7 +177,7 @@ wf_timer_sample_cb(alarm_id_t id, void *user_data)
     }
 
     /* a negative value reschedules relative to the previous target time, so the period does not drift */
-    return -(int64_t)g_timing.period_us;
+    return -(int64_t)g_timing.timer.period_us;
 }
 
 static WeftError
@@ -186,7 +186,7 @@ wf_timer_mode_start(void)
     g_timer_buf = 0;
     g_timer_pos = 0;
 
-    g_t0_us = time_us_64() + g_timing.period_us;
+    g_t0_us = time_us_64() + g_timing.timer.period_us;
     g_timer_alarm = add_alarm_at(from_us_since_boot(g_t0_us), wf_timer_sample_cb, NULL, true);
     return g_timer_alarm > 0 ? WEFT_ERROR_NONE : WEFT_ERROR_NO_ALARM_SLOT;
 }
@@ -246,14 +246,14 @@ weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t bl
     const uint nchan = (uint)__builtin_popcount(channel_mask);
     if (period_ns < (uint64_t)nchan * 1000000000u / weft_adc_stream_max_rate())
         return WEFT_ERROR_BAD_RATE;
-    const WeftAdcTiming timing = weft_adc_timing_for(period_ns, nchan);
-    if (!timing.valid)
+    WeftAdcTiming timing;
+    if (!weft_adc_timing_for(period_ns, nchan, &timing))
         return WEFT_ERROR_BAD_RATE;
 
     /* rows per block: as requested or ~WEFT_BLOCK_TARGET_US of data, at least WEFT_DMA_MIN_BLOCK_US long in
      * DMA mode, and at most WEFT_ADC_MAX_BLOCK_SAMPLES */
     uint32_t rows = block_samples ? block_samples / nchan : WEFT_BLOCK_TARGET_US * 1000u / timing.period_ns;
-    if (timing.use_dma) {
+    if (timing.pacing == WEFT_ADC_PACING_DMA) {
         const uint32_t min_rows = (WEFT_DMA_MIN_BLOCK_US * 1000u + timing.period_ns - 1) / timing.period_ns;
         if (rows < min_rows)
             rows = min_rows;
@@ -308,7 +308,7 @@ weft_adc_stream_start(void)
     g_last_value_t = 0;
     g_running = true;
 
-    if (g_timing.use_dma) {
+    if (g_timing.pacing == WEFT_ADC_PACING_DMA) {
         wf_dma_mode_start();
         return WEFT_ERROR_NONE;
     }
@@ -325,7 +325,7 @@ weft_adc_stream_stop(void)
     if (!g_running)
         return;
     g_running = false;
-    if (g_timing.use_dma)
+    if (g_timing.pacing == WEFT_ADC_PACING_DMA)
         wf_dma_mode_stop();
     else
         wf_timer_mode_stop();
@@ -344,7 +344,7 @@ wf_buffer_filling(uint i)
 {
     /* chain_to restarts buffer @i in hardware before the IRQ of the other channel drops its block,
      * timer mode only switches buffers in the alarm callback */
-    return g_timing.use_dma && dma_channel_is_busy(g_dma_ch[i]);
+    return g_timing.pacing == WEFT_ADC_PACING_DMA && dma_channel_is_busy(g_dma_ch[i]);
 }
 
 uint16_t

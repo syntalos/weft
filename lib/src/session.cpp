@@ -121,7 +121,7 @@ EncodedRequest encode(const Command &command)
             [&](const CmdSetAdc &c) {
                 WeftMsgSetAdc m{};
                 m.channel_mask = c.channelMask;
-                m.block_samples = c.blockSamples;
+                m.block_samples = c.blockSamples.value_or(0); // 0 = the board picks
                 m.period_ns = c.periodNs;
                 e.set(m);
             },
@@ -129,15 +129,15 @@ EncodedRequest encode(const Command &command)
                 WeftMsgWriteDigital m{};
                 m.pin = c.pin;
                 m.level = c.level ? 1 : 0;
-                m.exec_at_us = c.execAtUs;
+                m.exec_at_us = c.execAtUs.value_or(0); // 0 = right away
                 e.set(m);
             },
             [&](const CmdWritePwm &c) {
                 WeftMsgWritePwm m{};
                 m.pin = c.pin;
                 m.duty = c.duty;
-                m.freq_hz = c.freqHz;
-                m.exec_at_us = c.execAtUs;
+                m.freq_hz = c.freqHz.value_or(0);      // 0 = keep
+                m.exec_at_us = c.execAtUs.value_or(0); // 0 = right away
                 e.set(m);
             },
             [&](const CmdPulseDigital &c) {
@@ -145,7 +145,7 @@ EncodedRequest encode(const Command &command)
                 m.pin = c.pin;
                 m.level = c.level ? 1 : 0;
                 m.duration_us = c.durationUs;
-                m.exec_at_us = c.execAtUs;
+                m.exec_at_us = c.execAtUs.value_or(0); // 0 = right away
                 e.set(m);
             },
             [&](const CmdPulsePwm &c) {
@@ -153,7 +153,7 @@ EncodedRequest encode(const Command &command)
                 m.pin = c.pin;
                 m.duty = c.duty;
                 m.duration_us = c.durationUs;
-                m.exec_at_us = c.execAtUs;
+                m.exec_at_us = c.execAtUs.value_or(0); // 0 = right away
                 e.set(m);
             },
             [&](const CmdReadAnalog &c) {
@@ -226,11 +226,18 @@ DigitalEventKind digitalEventKindOf(uint8_t flags)
     return DigitalEventKind::Edge;
 }
 
+/// map a NACK code to DeviceError, nullopt for NONE and codes newer than this library
+std::optional<DeviceError> deviceErrorOf(uint8_t code)
+{
+    if (code == WEFT_ERROR_NONE || code > WEFT_ERROR_LAST)
+        return std::nullopt;
+    return static_cast<DeviceError>(code);
+}
+
 std::string rejectionReason(uint8_t code)
 {
-    if (code > WEFT_ERROR_LAST)
-        return std::format("error {}", code);
-    return std::string(toString(static_cast<DeviceError>(code)));
+    const auto error = deviceErrorOf(code);
+    return error ? std::string(toString(*error)) : std::format("error {}", code);
 }
 
 /// requests that the board answers with PWM_CONFIG
@@ -239,7 +246,7 @@ bool repliesWithPwmTiming(const Command &command)
     if (const auto *c = std::get_if<CmdSetPinMode>(&command))
         return c->mode == PinMode::Pwm;
     if (const auto *c = std::get_if<CmdWritePwm>(&command))
-        return c->freqHz != 0;
+        return c->freqHz.has_value();
     return false;
 }
 
@@ -514,8 +521,6 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
 
         AdcBlock block;
         block.channelMask = h.channel_mask;
-        block.channelCount = nchan;
-        block.rowCount = h.sample_count / nchan;
         block.tFirstUs = h.t_first_us;
         block.periodNs = h.period_ns;
         if (adc.has_value() && h.channel_mask == adc->mask && h.period_ns == adc->timing.periodNs)
@@ -588,7 +593,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
             std::unexpected(
                 Error{
                     .kind = ErrorKind::Rejected,
-                    .deviceError = static_cast<DeviceError>(m.error),
+                    .deviceError = deviceErrorOf(m.error),
                     .message = std::move(message),
                 }));
         return;
@@ -810,12 +815,12 @@ ClockStatus Session::clockStatus() const
 {
     const auto &c = d->clock;
     ClockStatus status;
-    status.hasEstimate = c.hasEstimate();
-    if (status.hasEstimate) {
-        status.offsetUs = c.offsetAt(d->now());
-        status.driftPpm = c.driftPpm();
-        status.jitterUs = c.jitterUs();
-    }
+    if (c.hasEstimate())
+        status.estimate = ClockEstimate{
+            .offsetUs = c.offsetAt(d->now()),
+            .driftPpm = c.driftPpm(),
+            .jitterUs = c.jitterUs(),
+        };
     status.bestRttUs = c.bestRttUs();
     status.accepted = c.acceptedCount();
     status.rejected = c.rejectedCount();

@@ -53,7 +53,7 @@ struct CmdSetPinMode {
     Edges edges{Edges::Both};  ///< inputs: edges to report
     bool reportInitial{false}; ///< inputs: report the level when the digital stream starts (right away if it runs)
     uint32_t debounceUs{0};    ///< inputs: ignore edges this long after a reported one, then report any change
-    uint32_t pwmFreqHz{0};     ///< PWM: frequency, 0 = DEFAULT_PWM_FREQ_HZ, see pwmFrequencyRange()
+    uint32_t pwmFreqHz{DEFAULT_PWM_FREQ_HZ}; ///< PWM: frequency, see pwmFrequencyRange()
 };
 
 /**
@@ -65,15 +65,15 @@ struct CmdSetAdc {
     uint16_t channelMask{0};
     uint32_t periodNs{0}; ///< requested per-channel sampling period, see maxAdcRateHz() for the limit
 
-    /// Requested samples per block over all channels, rounded down to whole rows and clamped
-    /// by the board; 0 = about 10 ms. AdcBlock::rowCount has the actual size.
-    uint16_t blockSamples{0};
+    /// Requested samples per block over all channels (unset = about 10 ms), rounded down to
+    /// whole rows and clamped by the board. AdcBlock::rowCount() has the actual size.
+    std::optional<uint16_t> blockSamples{};
 };
 
 struct CmdWriteDigital {
     uint8_t pin{0};
     bool level{false};
-    uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
+    std::optional<uint64_t> execAtUs{}; ///< device time to execute at, unset = right away
 };
 
 /**
@@ -82,9 +82,9 @@ struct CmdWriteDigital {
  */
 struct CmdWritePwm {
     uint8_t pin{0};
-    uint16_t duty{0};     ///< 0..65535, 65535 is always on
-    uint32_t freqHz{0};   ///< new frequency for the pin's PWM slice, 0 = keep
-    uint64_t execAtUs{0}; ///< device time to execute at, 0 = right away
+    uint16_t duty{0};                   ///< 0..65535, 65535 is always on
+    std::optional<uint32_t> freqHz{};   ///< new frequency for the pin's PWM slice, unset = keep
+    std::optional<uint64_t> execAtUs{}; ///< device time to execute at, unset = right away
 };
 
 /**
@@ -96,7 +96,7 @@ struct CmdPulseDigital {
     uint8_t pin{0};
     bool level{true}; ///< level during the pulse
     uint32_t durationUs{0};
-    uint64_t execAtUs{0};
+    std::optional<uint64_t> execAtUs{}; ///< unset = right away
 };
 
 /// Like CmdPulseDigital, for the duty cycle of a PWM output.
@@ -104,7 +104,7 @@ struct CmdPulsePwm {
     uint8_t pin{0};
     uint16_t duty{0}; ///< duty during the pulse
     uint32_t durationUs{0};
-    uint64_t execAtUs{0};
+    std::optional<uint64_t> execAtUs{}; ///< unset = right away
 };
 
 /// Read an ADC channel once. Answered with an AnalogValue.
@@ -222,18 +222,29 @@ struct DigitalEvent {
  */
 struct AdcBlock {
     uint16_t channelMask{0};
-    unsigned channelCount{0};
-    size_t rowCount{0};
     uint64_t tFirstUs{0};              ///< device time of the first row
     uint32_t periodNs{0};              ///< actual per-channel period, rounded to whole ns
     std::optional<AdcTiming> timing{}; ///< exact timing from the CmdSetAdc reply, if this session configured the ADC
     uint16_t droppedBefore{0};         ///< blocks the board dropped since the previous one, saturates at 65535
     std::span<const std::byte> samples{};
 
+    /** Channels per row, one per bit of channelMask. */
+    unsigned channelCount() const
+    {
+        return static_cast<unsigned>(std::popcount(channelMask));
+    }
+
+    /** Sample rows in this block. */
+    size_t rowCount() const
+    {
+        const unsigned n = channelCount();
+        return n > 0 ? samples.size() / (n * sizeof(uint16_t)) : 0;
+    }
+
     uint16_t sample(size_t row, unsigned column) const
     {
         uint16_t v;
-        std::memcpy(&v, samples.data() + (row * channelCount + column) * sizeof(uint16_t), sizeof(v));
+        std::memcpy(&v, samples.data() + (row * channelCount() + column) * sizeof(uint16_t), sizeof(v));
         return v;
     }
 

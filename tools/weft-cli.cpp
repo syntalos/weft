@@ -213,12 +213,12 @@ public:
     void onAdcBlock(const weft::AdcBlock &block) override
     {
         std::string firstRow;
-        for (unsigned col = 0; block.rowCount > 0 && col < block.channelCount; col++)
+        for (unsigned col = 0; block.rowCount() > 0 && col < block.channelCount(); col++)
             firstRow += std::format(" ch{}={}", block.columnChannel(col), block.sample(0, col));
         std::println(
             "{}  ADC {} rows, first:{}{}",
             timeOf(block.tFirstUs),
-            block.rowCount,
+            block.rowCount(),
             firstRow,
             block.droppedBefore > 0 ? std::format(" ({} blocks dropped before)", block.droppedBefore) : "");
     }

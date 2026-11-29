@@ -49,7 +49,7 @@ TEST_CASE("Clock samples are computed from the exchange times")
     CHECK(s.offsetUs == 3925);
 
     // a board that answers before it received the ping
-    CHECK(clockSampleOf(1000, 1160, 5010, 5000).rttUs < 0);
+    CHECK_FALSE(clockSampleOf(1000, 1160, 5010, 5000).rttUs);
 }
 
 TEST_CASE("The clock filter finds the offset despite jitter")
@@ -85,7 +85,7 @@ TEST_CASE("The clock filter finds the offset despite jitter")
     filter.reset();
     CHECK_FALSE(filter.hasEstimate());
     CHECK(filter.acceptedCount() == 0);
-    CHECK(filter.bestRttUs() == -1);
+    CHECK_FALSE(filter.bestRttUs());
 }
 
 TEST_CASE("The clock filter ignores outliers")
@@ -117,7 +117,8 @@ TEST_CASE("The clock filter follows a drifting device clock")
     }
 
     // at 30 ppm, the offset moves by 765 µs over the 25.5 s window
-    CHECK(filter.driftPpm() == Catch::Approx(30).margin(0.5));
+    REQUIRE(filter.driftPpm());
+    CHECK(*filter.driftPpm() == Catch::Approx(30).margin(0.5));
     CHECK(std::abs(filter.offsetAt(host) - (link.deviceAt(static_cast<double>(host)) - host)) <= 2);
 
     const int64_t dev = link.deviceAt(static_cast<double>(host));
@@ -133,6 +134,6 @@ TEST_CASE("A short burst of exchanges does not estimate a drift")
     for (int i = 0; i < 48; i++)
         REQUIRE(filter.add(link.exchange(i * 2000, 100 + i % 7, 100 + (i * 3) % 7)));
     CHECK(filter.hasEstimate());
-    CHECK(filter.driftPpm() == 0);
+    CHECK_FALSE(filter.driftPpm());
     CHECK(std::abs(filter.offsetAt(48 * 2000) - link.offsetUs) <= 4);
 }

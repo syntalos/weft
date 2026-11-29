@@ -25,7 +25,7 @@ struct Overloaded : Ts... {
 
 inline Error makeError(ErrorKind kind, std::string message)
 {
-    return Error{.kind = kind, .deviceError = DeviceError::Ok, .message = std::move(message)};
+    return Error{.kind = kind, .deviceError = std::nullopt, .message = std::move(message)};
 }
 
 /** Host time in µs, from std::chrono::steady_clock unless a test replaced the clock. */

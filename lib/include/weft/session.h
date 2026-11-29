@@ -62,21 +62,24 @@ struct SessionStats {
  * One ping exchange. Host times are Session::hostNowUs(), device times the board's clock.
  */
 struct ClockSample {
-    int64_t hostMidUs{0}; ///< midpoint of the host send and receive time
-    int64_t devMidUs{0};  ///< midpoint of the device receive and transmit time
-    int64_t rttUs{0};     ///< round trip without the time the board took to answer, -1 if impossible
-    int64_t offsetUs{0};  ///< devMidUs - hostMidUs
+    int64_t hostMidUs{0};           ///< midpoint of the host send and receive time
+    int64_t devMidUs{0};            ///< midpoint of the device receive and transmit time
+    std::optional<int64_t> rttUs{}; ///< round trip minus board turnaround, unset if either is negative
+    int64_t offsetUs{0};            ///< devMidUs - hostMidUs
 };
 
 /**
  * What the session knows about the board's clock.
  */
+struct ClockEstimate {
+    int64_t offsetUs{0};              ///< device time minus host time, right now
+    std::optional<double> driftPpm{}; ///< board clock rate vs. the host, unset until the exchanges span 2 s
+    double jitterUs{0};               ///< scatter of the accepted exchanges around the fitted clock
+};
+
 struct ClockStatus {
-    bool hasEstimate{false}; ///< enough exchanges were accepted to convert timestamps
-    int64_t offsetUs{0};     ///< device time minus host time, right now
-    double driftPpm{0};      ///< how much faster the board's clock runs, 0 until the window spans a few seconds
-    double jitterUs{0};      ///< scatter of the accepted exchanges around the fitted clock
-    int64_t bestRttUs{-1};   ///< the best recent round trip, -1 before the first exchange
+    std::optional<ClockEstimate> estimate{}; ///< unset until enough exchanges were accepted
+    std::optional<int64_t> bestRttUs{};      ///< best recent round trip, unset until the first accepted exchange
     size_t accepted{0};
     size_t rejected{0}; ///< exchanges with a congested or impossible round trip
 };

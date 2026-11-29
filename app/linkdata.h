@@ -9,6 +9,7 @@
 #include <QList>
 #include <QString>
 #include <cstdint>
+#include <expected>
 #include <optional>
 
 #include <weft/session.h>
@@ -28,8 +29,7 @@ struct AnalogChunk {
 struct AdcAnswer {
     uint16_t channelMask{0};
     uint32_t requestedPeriodNs{0};
-    std::optional<weft::AdcTiming> timing{}; ///< unset if the board rejected the configuration
-    QString problem{};                       ///< why it was rejected
+    std::expected<weft::AdcTiming, QString> timing{}; ///< timing the board picked, error message if the request failed
 };
 
 /**

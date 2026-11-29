@@ -39,11 +39,22 @@ extern "C" {
 #define WEFT_ADC_TICKS_PER_US        (WEFT_ADC_CLOCK_HZ / 1000000u * WEFT_ADC_TICKS_PER_CYCLE) /* 12288 */
 #define WEFT_ADC_MAX_RATE            (WEFT_ADC_CLOCK_HZ / WEFT_ADC_MIN_CYCLES) /* conversions per second */
 
+/* what paces the conversions */
+typedef enum {
+    WEFT_ADC_PACING_DMA,   /* the divider of the free-running ADC, DMA moves the results */
+    WEFT_ADC_PACING_TIMER, /* an alarm starts the conversions of each row */
+} WeftAdcPacing;
+
 typedef struct {
-    bool valid;            /* false if the rate is too high for the ADC */
-    bool use_dma;          /* free-running ADC + DMA (true) or timer-paced conversions (false) */
-    uint32_t div_reg;      /* ADC divider register value (DMA mode) */
-    uint32_t period_us;    /* per-channel period in µs (timer mode) */
+    WeftAdcPacing pacing;
+    union {
+        struct {
+            uint32_t div_reg; /* ADC divider register value */
+        } dma;
+        struct {
+            uint32_t period_us; /* per-channel period in µs */
+        } timer;
+    };
     uint32_t period_ns;    /* actual per-channel sampling period, rounded to ns */
     uint64_t period_ticks; /* actual per-channel sampling period, in 1/256 ADC cycles */
     uint32_t column_ticks; /* ticks from one channel's conversion to the next within a row */
@@ -55,12 +66,15 @@ static inline uint64_t weft_adc_min_period_ticks(unsigned nchan)
     return (uint64_t)WEFT_ADC_MIN_CYCLES * WEFT_ADC_TICKS_PER_CYCLE * nchan;
 }
 
-/** Acquisition parameters for a requested per-channel period. */
-static inline WeftAdcTiming weft_adc_timing_for(uint32_t requested_period_ns, unsigned nchan)
+/**
+ * Compute the acquisition timing for a per-channel period of @p requested_period_ns. Periods above
+ * WEFT_ADC_TIMER_MAX_PERIOD_US are clamped. Returns false and leaves @p t untouched if the ADC
+ * can not sample that fast, or if @p nchan or @p requested_period_ns is 0.
+ */
+static inline bool weft_adc_timing_for(uint32_t requested_period_ns, unsigned nchan, WeftAdcTiming *t)
 {
-    WeftAdcTiming t = {false, false, 0, 0, 0, 0, 0};
     if (nchan == 0 || requested_period_ns == 0)
-        return t;
+        return false;
 
     /* per conversion, i.e. the shortest period of a single channel */
     const uint64_t min_ticks = weft_adc_min_period_ticks(1);
@@ -71,7 +85,7 @@ static inline WeftAdcTiming weft_adc_timing_for(uint32_t requested_period_ns, un
     const uint64_t den = 1000ull * nchan;
     uint64_t conv_ticks = (num + den / 2) / den;
     if (conv_ticks < min_ticks)
-        return t; /* faster than the ADC can convert */
+        return false; /* faster than the ADC can convert */
 
     /* snap to the nearer of 96 (divider 0) and 97 cycles */
     if (conv_ticks < min_div_ticks)
@@ -80,23 +94,23 @@ static inline WeftAdcTiming weft_adc_timing_for(uint32_t requested_period_ns, un
     /* the divider register holds the period minus one cycle */
     const uint64_t div = conv_ticks - WEFT_ADC_TICKS_PER_CYCLE;
     if (div <= WEFT_ADC_MAX_DIV_REG) {
-        t.use_dma = true;
-        t.div_reg = conv_ticks == min_ticks ? 0 : (uint32_t)div;
-        t.period_ticks = conv_ticks * nchan;
+        t->pacing = WEFT_ADC_PACING_DMA;
+        t->dma.div_reg = conv_ticks == min_ticks ? 0 : (uint32_t)div;
+        t->period_ticks = conv_ticks * nchan;
         /* round robin spreads the conversions evenly over the period */
-        t.column_ticks = (uint32_t)conv_ticks;
+        t->column_ticks = (uint32_t)conv_ticks;
     } else {
         uint64_t period_us = ((uint64_t)requested_period_ns + 500u) / 1000u;
         if (period_us > WEFT_ADC_TIMER_MAX_PERIOD_US)
             period_us = WEFT_ADC_TIMER_MAX_PERIOD_US;
-        t.period_us = (uint32_t)period_us;
-        t.period_ticks = period_us * WEFT_ADC_TICKS_PER_US;
+        t->pacing = WEFT_ADC_PACING_TIMER;
+        t->timer.period_us = (uint32_t)period_us;
+        t->period_ticks = period_us * WEFT_ADC_TICKS_PER_US;
         /* the timer starts back-to-back conversions, one per channel */
-        t.column_ticks = (uint32_t)min_ticks;
+        t->column_ticks = (uint32_t)min_ticks;
     }
-    t.period_ns = (uint32_t)((t.period_ticks * 1000u + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US);
-    t.valid = true;
-    return t;
+    t->period_ns = (uint32_t)((t->period_ticks * 1000u + WEFT_ADC_TICKS_PER_US / 2) / WEFT_ADC_TICKS_PER_US);
+    return true;
 }
 
 /** Ticks (1/256 ADC cycle) to µs, rounded. */

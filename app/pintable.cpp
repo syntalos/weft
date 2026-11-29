@@ -198,9 +198,7 @@ void PinTable::pinModeAnswered(const weft::CmdSetPinMode &command, bool accepted
     auto &row = m_rows[gpio];
     const auto mode = command.mode;
     if (accepted) {
-        row.confirmedMode = mode;
         row.confirmedSetup = command;
-        row.confirmedPwmFreqHz = command.pwmFreqHz;
         row.confirmedDuty = 0;
         // the board starts the new mode with its outputs off
         if (mode != row.controlMode)
@@ -211,7 +209,7 @@ void PinTable::pinModeAnswered(const weft::CmdSetPinMode &command, bool accepted
     // stale reply, the row shows another mode by now
     if (mode != row.controlMode)
         return;
-    if (mode == row.confirmedMode) {
+    if (mode == row.confirmedSetup.mode) {
         // only edges or debounce time changed, restore the confirmed ones
         const QSignalBlocker blockEdges(row.edges);
         const QSignalBlocker blockDebounce(row.debounce);
@@ -223,11 +221,11 @@ void PinTable::pinModeAnswered(const weft::CmdSetPinMode &command, bool accepted
     // restore the confirmed mode, which the board kept along with its output state
     {
         const QSignalBlocker blocker(row.mode);
-        row.mode->setCurrentIndex(row.mode->findData(static_cast<int>(row.confirmedMode)));
+        row.mode->setCurrentIndex(row.mode->findData(static_cast<int>(row.confirmedSetup.mode)));
     }
     row.output = row.confirmedOutput;
     showMode(gpio);
-    if (weft::isDigitalInput(row.confirmedMode))
+    if (weft::isDigitalInput(row.confirmedSetup.mode))
         request(weft::CmdReadDigital{.pin = static_cast<uint8_t>(gpio)});
     emit analogPinsChanged();
 }
@@ -240,16 +238,16 @@ void PinTable::pwmAnswered(const weft::CmdWritePwm &command, bool accepted)
     auto &row = m_rows[gpio];
     if (accepted) {
         row.confirmedDuty = command.duty;
-        if (command.freqHz != 0)
-            row.confirmedPwmFreqHz = command.freqHz;
+        if (command.freqHz)
+            row.confirmedSetup.pwmFreqHz = *command.freqHz;
         return;
     }
 
-    if (row.controlMode != weft::PinMode::Pwm || row.confirmedMode != weft::PinMode::Pwm)
+    if (row.controlMode != weft::PinMode::Pwm || row.confirmedSetup.mode != weft::PinMode::Pwm)
         return;
     {
         const QSignalBlocker blocker(row.pwmFreq);
-        row.pwmFreq->setValue(static_cast<int>(row.confirmedPwmFreqHz));
+        row.pwmFreq->setValue(static_cast<int>(row.confirmedSetup.pwmFreqHz));
     }
     row.output.duty = row.confirmedDuty;
     rebuildControl(gpio);
@@ -269,7 +267,7 @@ void PinTable::request(const weft::Command &command)
 void PinTable::modeChanged(int gpio)
 {
     auto &row = m_rows[gpio];
-    if (row.controlMode == row.confirmedMode)
+    if (row.controlMode == row.confirmedSetup.mode)
         row.confirmedOutput = row.output;
     row.output = {};
 

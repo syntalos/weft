@@ -81,7 +81,7 @@ TEST_CASE("Weft ports are recognized by their USB product string, then by their 
 
 TEST_CASE("Names of enum values and commands")
 {
-    for (unsigned code = 0; code <= static_cast<unsigned>(weft::DeviceError::BadValue); code++)
+    for (unsigned code = 1; code <= static_cast<unsigned>(weft::DeviceError::BadValue); code++)
         CHECK(weft::toString(static_cast<weft::DeviceError>(code)) != "unknown error");
     CHECK(weft::toString(weft::DeviceError::Busy) == "in use by a running stream");
     CHECK(weft::toString(weft::Chip::RP2350A) == "RP2350A");
@@ -132,7 +132,6 @@ TEST_CASE("Times of single ADC samples")
     // without timing, an AdcBlock spreads the channels evenly over periodNs
     weft::AdcBlock block;
     block.channelMask = 0x3;
-    block.channelCount = 2;
     block.tFirstUs = 10'000;
     block.periodNs = 1'000'000;
     CHECK(block.sampleTimeUs(2, 1) == 12'500);

@@ -120,6 +120,22 @@ TEST_CASE_METHOD(Fixture, "Rejected requests carry the device's reason and name 
     CHECK_THAT(reply.result.error().message, ContainsSubstring("SET_PIN_MODE on GPIO 23 rejected"));
 }
 
+TEST_CASE_METHOD(Fixture, "Rejections with an unknown reason have no device error")
+{
+    board.silent = true;
+    const auto id = session.send(weft::CmdWriteDigital{.pin = 12});
+    REQUIRE(id.has_value());
+    transmit(session, board);
+    const WeftMsgNack nack{WEFT_MSG_WRITE_DIGITAL, 42};
+    board.emit(WEFT_MSG_NACK, static_cast<uint8_t>(*id), &nack, sizeof(nack));
+    deliver();
+
+    REQUIRE_FALSE(lastReply().result.has_value());
+    CHECK(lastReply().result.error().kind == weft::ErrorKind::Rejected);
+    CHECK_FALSE(lastReply().result.error().deviceError);
+    CHECK_THAT(lastReply().result.error().message, ContainsSubstring("error 42"));
+}
+
 TEST_CASE_METHOD(Fixture, "Read requests return values")
 {
     board.levels[8] = true;
@@ -296,8 +312,8 @@ TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
 {
     // 3 channels at 3 kHz, the per-channel period is not a whole number of nanoseconds
     const uint32_t requestedNs = 333333;
-    const auto expected = weft_adc_timing_for(requestedNs, 3);
-    REQUIRE(expected.valid);
+    WeftAdcTiming expected;
+    REQUIRE(weft_adc_timing_for(requestedNs, 3, &expected));
 
     const std::vector<uint16_t> samples = {1, 2, 3, 4, 5, 6};
 
@@ -345,8 +361,8 @@ TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")
     }
 
     const auto &b = handler.blocks.at(0);
-    CHECK(b.info.channelCount == 3);
-    CHECK(b.info.rowCount == 2);
+    CHECK(b.info.channelCount() == 3);
+    CHECK(b.rows.size() == 2);
     CHECK(b.info.droppedBefore == 2);
     CHECK(b.rows[0] == std::vector<uint16_t>{1, 2, 3});
     CHECK(b.rows[1] == std::vector<uint16_t>{4, 5, 6});
@@ -439,7 +455,7 @@ TEST_CASE_METHOD(Fixture, "Replies nobody waits for are counted")
 TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
 {
     CHECK_FALSE(session.deviceToHostUs(0).has_value());
-    CHECK_FALSE(session.clockStatus().hasEstimate);
+    CHECK_FALSE(session.clockStatus().estimate);
     for (int i = 0; i < 10; i++) {
         // 75 µs on the way to the board, 75 µs back
         REQUIRE(session.sendPing());
@@ -459,9 +475,9 @@ TEST_CASE_METHOD(Fixture, "Ping exchanges estimate the clock offset")
     CHECK(session.requestsInFlight() == 0);
 
     const auto status = session.clockStatus();
-    REQUIRE(status.hasEstimate);
-    CHECK(status.offsetUs == FakeBoard::DEVICE_OFFSET_US);
-    CHECK(status.driftPpm == 0);
+    REQUIRE(status.estimate);
+    CHECK(status.estimate->offsetUs == FakeBoard::DEVICE_OFFSET_US);
+    CHECK_FALSE(status.estimate->driftPpm); // span too short to fit a drift
     CHECK(status.bestRttUs == 150);
     CHECK(status.accepted == 10);
     CHECK(status.rejected == 0);

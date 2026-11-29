@@ -243,8 +243,8 @@ TEST_CASE_METHOD(Fixture, "calibrateClock() estimates the device clock offset")
     CHECK(*accepted == 16); // constant latency, nothing is congested
 
     const auto status = board.session().clockStatus();
-    REQUIRE(status.hasEstimate);
-    CHECK(status.offsetUs == FakeBoard::DEVICE_OFFSET_US);
+    REQUIRE(status.estimate);
+    CHECK(status.estimate->offsetUs == FakeBoard::DEVICE_OFFSET_US);
     CHECK(status.rejected == 0);
     CHECK(handler.pingExchanges.size() == 16);
     CHECK(board.session().requestsInFlight() == 0);

@@ -82,7 +82,7 @@ Result<void> validate(const Command &command, const BoardInfo &board)
                     return invalid(
                         std::format("GPIO {} drives the on-board LED and can not be {}", c.pin, toString(c.mode)));
                 if (c.mode == PinMode::Pwm)
-                    return validatePwmFrequency(c.pin, c.pwmFreqHz != 0 ? c.pwmFreqHz : DEFAULT_PWM_FREQ_HZ, board);
+                    return validatePwmFrequency(c.pin, c.pwmFreqHz, board);
                 return {};
             },
             [&](const CmdSetAdc &c) -> Result<void> {
@@ -112,8 +112,8 @@ Result<void> validate(const Command &command, const BoardInfo &board)
             [&](const CmdWritePwm &c) -> Result<void> {
                 if (auto r = validatePin(c.pin, board); !r)
                     return r;
-                if (c.freqHz != 0)
-                    return validatePwmFrequency(c.pin, c.freqHz, board);
+                if (c.freqHz)
+                    return validatePwmFrequency(c.pin, *c.freqHz, board);
                 return {};
             },
             [&](const CmdReadAnalog &c) -> Result<void> {
@@ -284,7 +284,7 @@ uint64_t AdcBlock::sampleTimeUs(size_t row, unsigned column) const
         return tFirstUs + timing->sampleOffsetUs(row, column);
     // no exact timing, assume the channels are spread evenly over the period
     const uint64_t periodNs64 = periodNs;
-    const uint64_t offsetNs = row * periodNs64 + (channelCount > 0 ? column * periodNs64 / channelCount : 0);
+    const uint64_t offsetNs = row * periodNs64 + (channelCount() > 0 ? column * periodNs64 / channelCount() : 0);
     return tFirstUs + (offsetNs + 500u) / 1000u;
 }
 

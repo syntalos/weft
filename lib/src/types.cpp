@@ -30,7 +30,6 @@ constexpr unsigned wire(E value)
     return static_cast<unsigned>(value);
 }
 
-static_assert(wire(DeviceError::Ok) == WEFT_ERROR_NONE);
 static_assert(wire(DeviceError::BadPin) == WEFT_ERROR_BAD_PIN);
 static_assert(wire(DeviceError::BadMode) == WEFT_ERROR_BAD_MODE);
 static_assert(wire(DeviceError::PinNotOutput) == WEFT_ERROR_PIN_NOT_OUTPUT);
@@ -172,8 +171,6 @@ PortMatch matchPort(std::string_view product, uint16_t vid, uint16_t pid)
 std::string_view toString(DeviceError error)
 {
     switch (error) {
-    case DeviceError::Ok:
-        return "no error";
     case DeviceError::BadPin:
         return "invalid or reserved pin";
     case DeviceError::BadMode:

@@ -42,7 +42,6 @@ inline constexpr uint32_t DEFAULT_PWM_FREQ_HZ = 1000;
  * Reason the board gave for rejecting a request (NACK).
  */
 enum class DeviceError : uint8_t {
-    Ok = 0,
     BadPin = 1,
     BadMode = 2,
     PinNotOutput = 3,
@@ -119,7 +118,7 @@ enum class ErrorKind : uint8_t {
 
 struct Error {
     ErrorKind kind{ErrorKind::Io};
-    DeviceError deviceError{DeviceError::Ok}; ///< only set if kind is Rejected
+    std::optional<DeviceError> deviceError{}; ///< NACK reason, unset if kind is not Rejected or the code is unknown
     std::string message{};                    ///< human-readable, in English
 };
 

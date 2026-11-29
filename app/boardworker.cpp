@@ -91,7 +91,7 @@ void BoardWorker::open(const QString &portName)
             tr("Clock calibrated: %1 of %2 pings accepted, best round trip %3 µs")
                 .arg(*accepted)
                 .arg(CALIBRATION_PINGS)
-                .arg(m_board->session().clockStatus().bestRttUs),
+                .arg(m_board->session().clockStatus().bestRttUs.value_or(0)),
             false);
     } else if (accepted.error().kind == weft::ErrorKind::Timeout) {
         // not fatal, the regular pings can still produce a clock estimate
@@ -233,7 +233,7 @@ void BoardWorker::handleReply(const weft::Command &command, uint64_t tag, const 
         if (result)
             answer.timing = std::get<weft::AdcTiming>(*result);
         else
-            answer.problem = qstr(result.error().message);
+            answer.timing = std::unexpected(qstr(result.error().message));
         emit adcAnswered(answer);
 
         if (tag != START_STREAMS_TAG)
@@ -405,7 +405,7 @@ void BoardWorker::onDigitalEvent(const weft::DigitalEvent &event)
 void BoardWorker::onAdcBlock(const weft::AdcBlock &block)
 {
     QList<int> channels;
-    for (unsigned c = 0; c < block.channelCount; c++)
+    for (unsigned c = 0; c < block.channelCount(); c++)
         channels.append(static_cast<int>(block.columnChannel(c)));
     if (!m_chunk.times.isEmpty() && m_chunk.channels != channels)
         flushBatches();
@@ -414,12 +414,12 @@ void BoardWorker::onAdcBlock(const weft::AdcBlock &block)
         m_chunk.values = QList<QList<quint16>>(channels.size());
     }
 
-    for (size_t r = 0; r < block.rowCount; r++) {
+    for (size_t r = 0; r < block.rowCount(); r++) {
         m_chunk.times.append(static_cast<double>(block.rowTimeUs(r)) / 1e6);
-        for (unsigned c = 0; c < block.channelCount; c++)
+        for (unsigned c = 0; c < block.channelCount(); c++)
             m_chunk.values[c].append(block.sample(r, c));
     }
-    m_rowsSinceStats += block.rowCount;
+    m_rowsSinceStats += block.rowCount();
 
     // droppedBefore stops at its maximum, publishStats() then reports the count as a lower bound
     if (block.droppedBefore == std::numeric_limits<uint16_t>::max())
@@ -433,7 +433,10 @@ void BoardWorker::onReply(const weft::Reply &reply)
 
 void BoardWorker::onPingExchange(const weft::ClockSample &sample, bool accepted)
 {
-    const auto bin = std::clamp<int64_t>(sample.rttUs / LinkStats::RTT_BIN_US, 0, LinkStats::RTT_BINS - 1);
+    // an impossible exchange (the board answered before it was asked) has no round trip to show
+    if (!sample.rttUs)
+        return;
+    const auto bin = std::clamp<int64_t>(*sample.rttUs / LinkStats::RTT_BIN_US, 0, LinkStats::RTT_BINS - 1);
     (accepted ? m_rttAccepted : m_rttRejected)[bin]++;
 }
 
@@ -473,7 +476,7 @@ void BoardWorker::startLoopbackPulse()
             .pin = static_cast<uint8_t>(lb.params.outPin),
             .level = true,
             .durationUs = lb.params.pulseUs,
-            .execAtUs = lb.scheduledUs.value_or(0),
+            .execAtUs = lb.scheduledUs,
         },
         LOOPBACK_TAG + static_cast<uint64_t>(lb.index));
 

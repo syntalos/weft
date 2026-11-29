@@ -311,7 +311,7 @@ Result<unsigned> Board::calibrateClock(unsigned exchanges)
         std::this_thread::sleep_for(PING_SPACING_MIN + detail::pingPhase(i));
     }
 
-    if (!d->session.clockStatus().hasEstimate)
+    if (!d->session.clockStatus().estimate)
         return std::unexpected(makeError(
             ErrorKind::Timeout,
             std::format("Unable to estimate the board's clock: {} of {} pings passed", accepted, exchanges)));

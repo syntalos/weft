@@ -515,7 +515,7 @@ void MainWindow::updateAdcInfo()
         return;
     }
     if (answered && !m_adcAnswer->timing.has_value()) {
-        m_adcInfoLabel->setText(m_adcAnswer->problem);
+        m_adcInfoLabel->setText(m_adcAnswer->timing.error());
         return;
     }
     QString text = tr("%1 channel(s), each sampled at %2 Hz.")
@@ -666,18 +666,20 @@ void MainWindow::showLinkStats(const LinkStats &stats)
     const auto &s = stats.session;
     const auto &clock = stats.clock;
     m_uptimeLabel->setText(stats.boardUptimeUs ? formatDuration(*stats.boardUptimeUs) : NO_VALUE);
-    // the drift stays 0 until the clock estimate spans a few seconds
-    if (clock.hasEstimate && clock.driftPpm != 0) {
+    // driftPpm is unset until the clock exchanges span 2 s
+    const auto drift = clock.estimate ? clock.estimate->driftPpm : std::nullopt;
+    if (drift) {
         m_driftLabel->setText(tr("%1 ppm: the board's clock runs %2 by %3 ms per hour")
-                                  .arg(Plot::formatNumber(clock.driftPpm, 2))
-                                  .arg(clock.driftPpm >= 0 ? tr("fast") : tr("slow"))
-                                  .arg(Plot::formatNumber(std::abs(clock.driftPpm) * 3.6, 2)));
+                                  .arg(Plot::formatNumber(*drift, 2))
+                                  .arg(*drift >= 0 ? tr("fast") : tr("slow"))
+                                  .arg(Plot::formatNumber(std::abs(*drift) * 3.6, 2)));
     } else {
         m_driftLabel->setText(tr("measuring…"));
     }
     m_jitterLabel->setText(
-        clock.hasEstimate ? tr("± %1 µs between single pings").arg(Plot::formatNumber(clock.jitterUs, 1)) : NO_VALUE);
-    m_rttLabel->setText(clock.bestRttUs >= 0 ? tr("%1 µs").arg(clock.bestRttUs) : NO_VALUE);
+        clock.estimate ? tr("± %1 µs between single pings").arg(Plot::formatNumber(clock.estimate->jitterUs, 1))
+                       : NO_VALUE);
+    m_rttLabel->setText(clock.bestRttUs ? tr("%1 µs").arg(*clock.bestRttUs) : NO_VALUE);
     m_pingsLabel->setText(tr("%1 accepted by the clock filter, %2 rejected").arg(clock.accepted).arg(clock.rejected));
     m_framesLabel->setText(tr("%1 received; %2 CRC errors, %3 framing errors, %4 malformed, %5 unmatched replies")
                                .arg(s.framesReceived)

@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "weft/session.h"
@@ -46,14 +47,14 @@ public:
     int64_t deviceToHostUs(int64_t devUs) const;
     int64_t hostToDeviceUs(int64_t hostUs) const;
 
-    /** How much faster the device clock runs than the host clock. */
-    double driftPpm() const;
+    /** Drift of the device clock against the host clock in ppm, unset until the window spans DRIFT_MIN_SPAN_US. */
+    std::optional<double> driftPpm() const;
 
     /** Scatter of the accepted exchanges around the fit (MAD, scaled to a standard deviation). */
     double jitterUs() const;
 
-    /** Best recent round trip, the reference for rejecting exchanges. -1 before the first exchange. */
-    int64_t bestRttUs() const;
+    /** Best recent round trip, the reference for rejecting slow exchanges. Unset until the first accepted exchange. */
+    std::optional<int64_t> bestRttUs() const;
 
     size_t acceptedCount() const;
     size_t rejectedCount() const;
@@ -66,14 +67,16 @@ private:
     size_t m_next{0};
     std::vector<double> m_scratch;
 
-    // the fit: offset = m_refOffsetUs + m_fitUs + m_driftPpm * (host - m_refHostUs) / 1e6
+    // the fit: offset = m_refOffsetUs + m_fitUs + m_driftPpm * (host - m_refHostUs) / 1e6,
+    // a constant offset (m_driftPpm = 0) until m_withDrift
     int64_t m_refHostUs{0};
     int64_t m_refOffsetUs{0};
     double m_fitUs{0};
     double m_driftPpm{0};
+    bool m_withDrift{false};
     double m_jitterUs{0};
 
-    int64_t m_bestRtt{-1};
+    std::optional<int64_t> m_bestRtt{};
     size_t m_accepted{0};
     size_t m_rejected{0};
 };

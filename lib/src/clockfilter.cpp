@@ -37,8 +37,10 @@ ClockSample clockSampleOf(int64_t t1HostUs, int64_t t4HostUs, int64_t tRxDevUs, 
     ClockSample s;
     s.hostMidUs = t1HostUs + (t4HostUs - t1HostUs) / 2;
     s.devMidUs = tRxDevUs + turnaround / 2;
-    // a board that sends before it received produces nonsense, which the filter rejects
-    s.rttUs = turnaround < 0 ? -1 : (t4HostUs - t1HostUs) - turnaround;
+    // a negative turnaround or round trip is impossible, so rttUs stays unset and add() rejects the sample
+    const int64_t rtt = (t4HostUs - t1HostUs) - turnaround;
+    if (turnaround >= 0 && rtt >= 0)
+        s.rttUs = rtt;
     s.offsetUs = s.devMidUs - s.hostMidUs;
     return s;
 }
@@ -58,27 +60,26 @@ void ClockFilter::reset()
     m_refOffsetUs = 0;
     m_fitUs = 0;
     m_driftPpm = 0;
+    m_withDrift = false;
     m_jitterUs = 0;
-    m_bestRtt = -1;
+    m_bestRtt.reset();
     m_accepted = 0;
     m_rejected = 0;
 }
 
 bool ClockFilter::add(const ClockSample &sample)
 {
-    const int64_t rtt = sample.rttUs;
-    if (rtt < 0 || rtt > MAX_ACCEPTABLE_RTT_US) {
+    if (!sample.rttUs || *sample.rttUs > MAX_ACCEPTABLE_RTT_US) {
         m_rejected++;
         return false;
     }
 
-    if (m_bestRtt < 0)
-        m_bestRtt = rtt;
-    else
-        m_bestRtt = std::min(rtt, m_bestRtt + BEST_RTT_DECAY_US);
+    const int64_t rtt = *sample.rttUs;
+    const int64_t best = m_bestRtt ? std::min(rtt, *m_bestRtt + BEST_RTT_DECAY_US) : rtt;
+    m_bestRtt = best;
 
     if (m_accepted >= SEED_SAMPLES) {
-        const int64_t limit = m_bestRtt + std::max(m_bestRtt * RTT_SLACK_REL_PERCENT / 100, RTT_SLACK_ABS_US);
+        const int64_t limit = best + std::max(best * RTT_SLACK_REL_PERCENT / 100, RTT_SLACK_ABS_US);
         if (rtt > limit) {
             m_rejected++;
             return false;
@@ -105,6 +106,7 @@ void ClockFilter::fit()
     for (const auto &s : m_samples)
         oldestUs = std::min(oldestUs, s.hostMidUs);
     const bool withDrift = m_refHostUs - oldestUs >= DRIFT_MIN_SPAN_US;
+    m_withDrift = withDrift;
 
     // x: host time in s, y: offset in µs, so the slope is in ppm
     const auto x = [this](const ClockSample &s) {
@@ -173,8 +175,10 @@ int64_t ClockFilter::hostToDeviceUs(int64_t hostUs) const
     return hostUs + offsetAt(hostUs);
 }
 
-double ClockFilter::driftPpm() const
+std::optional<double> ClockFilter::driftPpm() const
 {
+    if (!m_withDrift)
+        return std::nullopt;
     return m_driftPpm;
 }
 
@@ -183,7 +187,7 @@ double ClockFilter::jitterUs() const
     return m_jitterUs;
 }
 
-int64_t ClockFilter::bestRttUs() const
+std::optional<int64_t> ClockFilter::bestRttUs() const
 {
     return m_bestRtt;
 }

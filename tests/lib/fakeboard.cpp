@@ -21,8 +21,8 @@ namespace
 /// fill @p config with the PWM_CONFIG reply for @p freqHz (0 for the default) like the firmware, false if out of range
 bool pwmConfigFor(uint32_t sysClockHz, uint32_t freqHz, WeftMsgPwmConfig &config)
 {
-    const auto t = weft_pwm_timing_for(sysClockHz, freqHz != 0 ? freqHz : WEFT_PWM_DEFAULT_FREQ_HZ);
-    if (!t.valid)
+    WeftPwmTiming t;
+    if (!weft_pwm_timing_for(sysClockHz, freqHz != 0 ? freqHz : WEFT_PWM_DEFAULT_FREQ_HZ, &t))
         return false;
     config.ticks_per_s = uint64_t{sysClockHz} * 16u;
     config.period_ticks = uint32_t{t.div16} * (t.wrap + 1u);
@@ -300,10 +300,11 @@ void FakeBoard::handle(uint8_t type, uint8_t seq, const uint8_t *payload, uint16
         if (!take(seq, type, payload, len, m))
             return;
         const auto nchan = static_cast<unsigned>(std::popcount(m.channel_mask));
-        const auto t = weft_adc_timing_for(m.period_ns, nchan);
+        WeftAdcTiming t;
+        const bool possible = weft_adc_timing_for(m.period_ns, nchan, &t);
         if (m.channel_mask == 0 || (m.channel_mask & ~ident.adc_ext_channel_mask) != 0) {
             nack(seq, type, WEFT_ERROR_PIN_NOT_ADC);
-        } else if (m.period_ns < uint64_t{nchan} * 1'000'000'000u / ident.adc_max_rate || !t.valid) {
+        } else if (m.period_ns < uint64_t{nchan} * 1'000'000'000u / ident.adc_max_rate || !possible) {
             nack(seq, type, WEFT_ERROR_BAD_RATE);
         } else {
             for (unsigned ch = 0; ch < 16; ch++) {
@@ -500,9 +501,9 @@ void RecordingHandler::onAdcBlock(const weft::AdcBlock &block)
     Block b;
     b.info = block;
     b.info.samples = {};
-    for (size_t r = 0; r < block.rowCount; r++) {
+    for (size_t r = 0; r < block.rowCount(); r++) {
         std::vector<uint16_t> row;
-        for (unsigned c = 0; c < block.channelCount; c++)
+        for (unsigned c = 0; c < block.channelCount(); c++)
             row.push_back(block.sample(r, c));
         b.rows.push_back(std::move(row));
         b.rowTimes.push_back(block.rowTimeUs(r));

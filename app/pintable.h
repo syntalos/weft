@@ -79,10 +79,9 @@ private:
         QSpinBox *debounce{nullptr};
         QSpinBox *pwmFreq{nullptr};
         QLabel *state{nullptr};
-        weft::PinMode controlMode{weft::PinMode::Unused};   ///< the mode the row's controls are made for
-        weft::PinMode confirmedMode{weft::PinMode::Unused}; ///< the mode the board accepted last
-        weft::CmdSetPinMode confirmedSetup{};                  ///< the CmdSetPinMode the board accepted last
-        uint32_t confirmedPwmFreqHz{0};
+        weft::PinMode controlMode{weft::PinMode::Unused}; ///< the mode the row's controls are made for
+        /// last accepted CmdSetPinMode, updated by accepted PWM frequency changes
+        weft::CmdSetPinMode confirmedSetup{};
         uint16_t confirmedDuty{0};
         OutputState output{};
         OutputState confirmedOutput{}; ///< output of confirmedSetup.mode, restored if a new mode is rejected
