@@ -21,13 +21,13 @@ void weft_usb_link_task(void);
 bool weft_usb_link_connected(void);
 
 /** True if the reply queue can take another reply of any size. */
-bool weft_usb_link_reply_room(void);
+bool weft_usb_link_can_reply(void);
 
 /**
- * Queue a reply and move it towards the TX FIFO as far as there is room. Never waits; queued
- * replies go out before any unsolicited message. The payload must not be larger than
- * WeftMsgIdentReply. Returns false if the host is gone or the queue is full; check
- * weft_usb_link_reply_room() before taking a request.
+ * Queue a reply and move as much of the queue into the TX FIFO as fits, without waiting.
+ * Queued replies go out before any unsolicited message.
+ * @p len must not exceed sizeof(WeftMsgIdentReply). Returns false if the host is disconnected
+ * or the queue is full. Check weft_usb_link_can_reply() before taking a request.
  */
 bool weft_usb_link_send(WeftMsgType type, uint8_t seq, const void *payload, uint16_t len);
 

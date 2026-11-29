@@ -214,6 +214,18 @@ BoardInfo boardInfoFrom(const WeftMsgIdentReply &r)
     return info;
 }
 
+DigitalEventKind digitalEventKindOf(uint8_t flags)
+{
+    // RESUMED is always set together with SNAPSHOT, so we test it before SNAPSHOT
+    if (flags & WEFT_EVF_PAUSED)
+        return DigitalEventKind::Paused;
+    if (flags & WEFT_EVF_RESUMED)
+        return DigitalEventKind::Resumed;
+    if (flags & WEFT_EVF_SNAPSHOT)
+        return DigitalEventKind::Snapshot;
+    return DigitalEventKind::Edge;
+}
+
 std::string rejectionReason(uint8_t code)
 {
     if (code > WEFT_ERROR_LAST)
@@ -483,7 +495,7 @@ void Session::Private::dispatch(SessionHandler &handler, int64_t rxHostUs)
             DigitalEvent{
                 .pin = m.pin,
                 .level = m.level != 0,
-                .snapshot = (m.flags & WEFT_EVF_SNAPSHOT) != 0,
+                .kind = digitalEventKindOf(m.flags),
                 .lostBefore = (m.flags & WEFT_EVF_OVERFLOW_BEFORE) != 0,
                 .tDevUs = m.t_us,
             });
@@ -804,7 +816,7 @@ ClockStatus Session::clockStatus() const
         status.driftPpm = c.driftPpm();
         status.jitterUs = c.jitterUs();
     }
-    status.bestRttUs = c.minRttUs();
+    status.bestRttUs = c.bestRttUs();
     status.accepted = c.acceptedCount();
     status.rejected = c.rejectedCount();
     return status;

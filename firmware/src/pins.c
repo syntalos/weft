@@ -30,6 +30,18 @@
 /* GPIO IRQ priority, above the USB controller's (default 0x80) so USB bursts don't delay edge timestamps */
 #define WEFT_GPIO_IRQ_PRIORITY 0x40
 
+/*
+ * Storm protection: every input edge costs an interrupt, and at about 500,000 edges/s the
+ * GPIO interrupt takes all of the CPU, so neither USB nor the watchdog get serviced.
+ * Within WEFT_STORM_WINDOW_US, an input with more than WEFT_STORM_PIN_EDGES edges, or the input whose
+ * edge brings the total of all inputs over WEFT_STORM_BOARD_EDGES, is paused. Its edge IRQ then
+ * stays off for at least WEFT_STORM_PAUSE_US, until weft_pins_resume_paused() turns it back on.
+ */
+#define WEFT_STORM_WINDOW_US 10000
+#define WEFT_STORM_PIN_EDGES 500    /* 50,000 edges/s on one input */
+#define WEFT_STORM_BOARD_EDGES 2000 /* 200,000 edges/s over all inputs */
+#define WEFT_STORM_PAUSE_US 100000
+
 /* the on-board LED pin can only be unused or an output (DOUT, PWM) */
 #if defined(PICO_DEFAULT_LED_PIN)
 #define WEFT_PIN_IS_LED(pin) ((pin) == PICO_DEFAULT_LED_PIN)
@@ -48,9 +60,20 @@ typedef struct {
     uint64_t lockout_end_us;  /* edges before this time are treated as bounces */
     uint64_t ignored_edge_us; /* time of the most recent ignored edge */
     alarm_id_t recheck_alarm;
+
+    /* storm protection */
+    bool paused;           /* too many edges, the edge IRQ is off */
+    uint16_t window_edges; /* edges since window_start_us */
+    uint64_t window_start_us;
+    uint64_t resume_at_us; /* earliest resume time while paused */
 } WeftPinState;
 
 static WeftPinState g_pins[NUM_BANK0_GPIOS];
+
+/* edges of all inputs since g_board_window_start_us, and the number of paused inputs */
+static uint64_t g_board_window_start_us;
+static uint32_t g_board_window_edges;
+static volatile uint32_t g_paused_count;
 
 static const uint64_t g_reserved_mask =
 #if defined(CYW43_WL_GPIO_LED_PIN)
@@ -181,6 +204,44 @@ wf_debounce_recheck_cb(alarm_id_t id, void *user_data)
     return 0;
 }
 
+/* disable the edge IRQ of an input for WEFT_STORM_PAUSE_US, called from the GPIO interrupt */
+static void
+wf_storm_pause(uint pin, WeftPinState *p, uint64_t now)
+{
+    gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, false);
+    wf_recheck_cancel(p);
+    p->paused = true;
+    p->resume_at_us = now + WEFT_STORM_PAUSE_US;
+    g_paused_count++;
+
+    /* drop this input's edges from g_board_window_edges, so they don't count against the other inputs */
+    g_board_window_edges -= p->window_edges < g_board_window_edges ? p->window_edges : g_board_window_edges;
+
+    p->level = wf_read_level(pin);
+    if (g_reporting)
+        wf_ring_push(pin, p->level, WEFT_EVF_PAUSED, now);
+}
+
+/* count an edge, returns true if the input went over its or the board's edge limit and got paused */
+static inline bool
+wf_storm_check(uint pin, WeftPinState *p, uint64_t now)
+{
+    if (now - p->window_start_us >= WEFT_STORM_WINDOW_US) {
+        p->window_start_us = now;
+        p->window_edges = 0;
+    }
+    if (now - g_board_window_start_us >= WEFT_STORM_WINDOW_US) {
+        g_board_window_start_us = now;
+        g_board_window_edges = 0;
+    }
+    p->window_edges++;
+    g_board_window_edges++;
+    if (p->window_edges <= WEFT_STORM_PIN_EDGES && g_board_window_edges <= WEFT_STORM_BOARD_EDGES)
+        return false;
+    wf_storm_pause(pin, p, now);
+    return true;
+}
+
 static void
 __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
 {
@@ -189,7 +250,9 @@ __not_in_flash_func(wf_gpio_irq_handler)(uint gpio, uint32_t events)
     if (gpio >= NUM_BANK0_GPIOS)
         return;
     WeftPinState *p = &g_pins[gpio];
-    if (!wf_mode_is_input(p->mode))
+    if (!wf_mode_is_input(p->mode) || p->paused)
+        return;
+    if (wf_storm_check(gpio, p, now))
         return;
 
     if (now < p->lockout_end_us) {
@@ -260,6 +323,8 @@ wf_pin_release(uint pin)
 
     const uint32_t irq_state = save_and_disable_interrupts();
     wf_recheck_cancel(p);
+    if (p->paused)
+        g_paused_count--;
     const WeftPinMode old_mode = p->mode;
     memset(p, 0, sizeof(*p));
     restore_interrupts(irq_state);
@@ -286,7 +351,7 @@ wf_check_mode(uint pin, WeftPinMode mode, uint32_t param)
         return WEFT_ERROR_BAD_MODE;
     if (WEFT_PIN_IS_LED(pin) && mode != WEFT_PIN_UNUSED && mode != WEFT_PIN_DOUT && mode != WEFT_PIN_PWM)
         return WEFT_ERROR_BAD_MODE;
-    if (mode == WEFT_PIN_AIN && !weft_adc_pin_has_channel(pin))
+    if (mode == WEFT_PIN_AIN && !weft_adc_stream_pin_has_channel(pin))
         return WEFT_ERROR_PIN_NOT_ADC;
     if (weft_adc_stream_uses_pin(pin))
         return WEFT_ERROR_BUSY;
@@ -389,8 +454,37 @@ weft_pins_emit_initial_snapshots(void)
         /* reporting is on already, so keep the edge IRQ from queueing an edge of this pin before its snapshot */
         const uint32_t irq_state = save_and_disable_interrupts();
         /* p->level is only current while the edge IRQ is enabled, otherwise read the pad */
-        const bool tracked = (p->flags & (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING)) != 0;
+        const bool tracked = (p->flags & (WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING)) != 0 && !p->paused;
         wf_ring_push(pin, tracked ? p->level : wf_read_level(pin), WEFT_EVF_SNAPSHOT, time_us_64());
+        restore_interrupts(irq_state);
+    }
+}
+
+void
+weft_pins_resume_paused(void)
+{
+    if (g_paused_count == 0)
+        return;
+    const uint64_t now = time_us_64();
+    for (uint pin = 0; pin < NUM_BANK0_GPIOS; pin++) {
+        WeftPinState *p = &g_pins[pin];
+        if (!p->paused || now < p->resume_at_us)
+            continue;
+
+        /* take edges again, starting from the level the input has now */
+        const uint32_t irq_state = save_and_disable_interrupts();
+        if (p->paused) {
+            p->paused = false;
+            g_paused_count--;
+            p->window_start_us = now;
+            p->window_edges = 0;
+            p->lockout_end_us = 0;
+            /* gpio_set_irq_enabled() also clears the edges latched while the IRQ was off */
+            gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
+            p->level = wf_read_level(pin);
+            if (g_reporting)
+                wf_ring_push(pin, p->level, WEFT_EVF_SNAPSHOT | WEFT_EVF_RESUMED, now);
+        }
         restore_interrupts(irq_state);
     }
 }

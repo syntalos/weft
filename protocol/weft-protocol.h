@@ -152,10 +152,20 @@ typedef enum {
     WEFT_PINF_REPORT_INITIAL = 1u << 2,
 } WeftPinFlags;
 
-/* flags in WeftMsgDigitalEvent.flags */
+/*
+ * Flags in WeftMsgDigitalEvent.flags.
+ *
+ * Inputs with more edges than the board can take are paused: their edges are not reported
+ * for a while, then the input resumes on its own. An event with PAUSED marks the start of a
+ * pause and carries the input's level at that time. The input resumes with an event that has
+ * SNAPSHOT and RESUMED set and carries its level then. A pause that began before the digital
+ * stream started is only seen by its RESUMED event.
+ */
 typedef enum {
     WEFT_EVF_SNAPSHOT = 1u << 0,        /* level snapshot (no edge) */
     WEFT_EVF_OVERFLOW_BEFORE = 1u << 1, /* events were lost right before this one */
+    WEFT_EVF_PAUSED = 1u << 2,          /* input had too many edges and is paused from now on (no edge) */
+    WEFT_EVF_RESUMED = 1u << 3,         /* set with SNAPSHOT, the paused input reports edges again */
 } WeftEventFlags;
 
 /* stream selection mask for STREAM_START / STREAM_STOP */

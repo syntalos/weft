@@ -18,8 +18,8 @@ static constexpr int64_t MAX_ACCEPTABLE_RTT_US = 5000;
 // slack allowed above the best round trip, relative and absolute (the larger one counts)
 static constexpr int64_t RTT_SLACK_REL_PERCENT = 50;
 static constexpr int64_t RTT_SLACK_ABS_US = 150;
-// the best-RTT reference creeps up by this much per exchange, to follow lasting changes of the link
-static constexpr int64_t MIN_RTT_DECAY_US = 2;
+// m_bestRtt creeps up by this much per exchange, so it follows lasting changes of the link
+static constexpr int64_t BEST_RTT_DECAY_US = 2;
 // the first exchanges skip the slack check to seed the estimate, hasEstimate() needs this many
 static constexpr size_t SEED_SAMPLES = 3;
 static constexpr size_t MIN_WINDOW = 8;
@@ -59,7 +59,7 @@ void ClockFilter::reset()
     m_fitUs = 0;
     m_driftPpm = 0;
     m_jitterUs = 0;
-    m_minRtt = -1;
+    m_bestRtt = -1;
     m_accepted = 0;
     m_rejected = 0;
 }
@@ -72,13 +72,13 @@ bool ClockFilter::add(const ClockSample &sample)
         return false;
     }
 
-    if (m_minRtt < 0)
-        m_minRtt = rtt;
+    if (m_bestRtt < 0)
+        m_bestRtt = rtt;
     else
-        m_minRtt = std::min(rtt, m_minRtt + MIN_RTT_DECAY_US);
+        m_bestRtt = std::min(rtt, m_bestRtt + BEST_RTT_DECAY_US);
 
     if (m_accepted >= SEED_SAMPLES) {
-        const int64_t limit = m_minRtt + std::max(m_minRtt * RTT_SLACK_REL_PERCENT / 100, RTT_SLACK_ABS_US);
+        const int64_t limit = m_bestRtt + std::max(m_bestRtt * RTT_SLACK_REL_PERCENT / 100, RTT_SLACK_ABS_US);
         if (rtt > limit) {
             m_rejected++;
             return false;
@@ -183,9 +183,9 @@ double ClockFilter::jitterUs() const
     return m_jitterUs;
 }
 
-int64_t ClockFilter::minRttUs() const
+int64_t ClockFilter::bestRttUs() const
 {
-    return m_minRtt;
+    return m_bestRtt;
 }
 
 size_t ClockFilter::acceptedCount() const

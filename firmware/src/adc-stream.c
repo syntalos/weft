@@ -2,20 +2,6 @@
  * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
  *
  * SPDX-License-Identifier: MPL-2.0
- *
- * Continuous ADC acquisition into channel-interleaved blocks.
- *
- * Two acquisition paths share the same block format:
- *  - DMA mode (fast rates): the ADC runs free in round-robin mode, paced by its own
- *    divider (48 MHz USB clock), and DMA fills two ping-pong block buffers.
- *  - Timer mode (slow rates, below the ADC divider's range): a hardware alarm samples
- *    all channels once per row.
- *
- * Row timestamps are t0 + row * period in exact divider ticks (see weft-adc.h), so they do not drift.
- *
- * The hardware fills one buffer while the main loop copies out the other. If a buffer completes
- * while the other one still holds an untaken block, that older block is dropped, since the
- * hardware refills its buffer next.
  */
 
 #include "adc-stream.h"
@@ -32,6 +18,22 @@
 
 #include "pins.h"
 #include "weft-adc.h"
+
+/*
+ * Continuous ADC acquisition into channel-interleaved blocks.
+ *
+ * In DMA mode (fast rates), the ADC runs free in round-robin mode, paced by its own divider
+ * (48 MHz USB clock), and DMA fills two ping-pong block buffers.
+ * In timer mode (rates too slow for the divider), a hardware alarm samples all channels once per row.
+ * Both acquisition modes produce the same block format.
+ *
+ * Row timestamps are g_t0_us plus row * period_ticks converted to µs. The period is exact in
+ * ticks of 1/256 ADC cycle, so the timestamps do not drift.
+ *
+ * The hardware fills one buffer while the main loop copies out the other. If a buffer completes
+ * while the other one still holds an untaken block, that older block is dropped, as the
+ * hardware overwrites it next.
+ */
 
 #define WEFT_BLOCK_TARGET_US 10000 /* auto block size: ~10 ms of data */
 #define WEFT_DMA_MIN_BLOCK_US 250  /* shortest DMA block, the IRQ must re-arm a buffer within one block period */
@@ -211,7 +213,7 @@ weft_adc_stream_init(void)
 }
 
 uint16_t
-weft_adc_ext_channel_mask(void)
+weft_adc_stream_ext_channel_mask(void)
 {
     /* GPIO channels minus weft_pins_reserved_mask(), e.g. GPIO 29 (VSYS on the Pico) */
     const uint16_t gpio_channels = (uint16_t)((1u << ADC_TEMPERATURE_CHANNEL_NUM) - 1u);
@@ -221,7 +223,7 @@ weft_adc_ext_channel_mask(void)
 bool
 weft_adc_stream_uses_pin(uint pin)
 {
-    if (!g_running || !weft_adc_pin_has_channel(pin))
+    if (!g_running || !weft_adc_stream_pin_has_channel(pin))
         return false;
     return (g_mask & (1u << (pin - ADC_BASE_PIN))) != 0;
 }
@@ -237,7 +239,7 @@ weft_adc_stream_configure(uint16_t channel_mask, uint32_t period_ns, uint16_t bl
 {
     if (g_running)
         return WEFT_ERROR_BUSY;
-    if (channel_mask == 0 || (channel_mask & ~weft_adc_ext_channel_mask()) != 0)
+    if (channel_mask == 0 || (channel_mask & ~weft_adc_stream_ext_channel_mask()) != 0)
         return WEFT_ERROR_PIN_NOT_ADC;
 
     /* rounded down, so a rate of exactly weft_adc_stream_max_rate() passes (see WeftMsgSetAdc) */
@@ -394,12 +396,12 @@ weft_adc_stream_take_block(uint8_t *payload)
 }
 
 WeftError
-weft_adc_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
+weft_adc_stream_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us)
 {
     if (channel >= NUM_ADC_CHANNELS)
         return WEFT_ERROR_PIN_NOT_ADC;
     const uint16_t bit = (uint16_t)(1u << channel);
-    const bool internal = (weft_adc_ext_channel_mask() & bit) == 0;
+    const bool internal = (weft_adc_stream_ext_channel_mask() & bit) == 0;
     if (!internal && weft_pins_get_mode(ADC_BASE_PIN + channel) != WEFT_PIN_AIN)
         return WEFT_ERROR_PIN_NOT_ADC;
 

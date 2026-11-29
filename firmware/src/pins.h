@@ -43,6 +43,9 @@ void weft_pins_set_reporting(bool enabled);
 /** Queue a level snapshot for every input with WEFT_PINF_REPORT_INITIAL. Reporting must be enabled. */
 void weft_pins_emit_initial_snapshots(void);
 
+/** Resume inputs that were paused for having too many edges, once their pause is over. */
+void weft_pins_resume_paused(void);
+
 /** Get the oldest queued event without removing it, returns false if the queue is empty. */
 bool weft_pins_peek_event(WeftMsgDigitalEvent *ev);
 

@@ -73,13 +73,13 @@ weft_outputs_init(void)
  */
 
 static inline uint32_t
-wf_pwm_freq_or_default(uint32_t freq_hz)
+wf_slice_freq_or_default(uint32_t freq_hz)
 {
     return freq_hz != 0 ? freq_hz : WEFT_PWM_DEFAULT_FREQ_HZ;
 }
 
 static WeftError
-wf_pwm_timing_for(uint32_t freq_hz, WeftSliceTiming *t)
+wf_slice_timing_for(uint32_t freq_hz, WeftSliceTiming *t)
 {
     const WeftPwmTiming pt = weft_pwm_timing_for(clock_get_hz(clk_sys), freq_hz);
     if (!pt.valid)
@@ -133,9 +133,9 @@ wf_slice_apply_timing(uint slice, const WeftSliceTiming *t)
 
 /* compute the timing for @pin at @freq_hz, unless other PWM pins on its slice run at a different frequency */
 static WeftError
-wf_pwm_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
+wf_slice_prepare(uint pin, uint32_t freq_hz, WeftSliceTiming *t)
 {
-    const WeftError err = wf_pwm_timing_for(freq_hz, t);
+    const WeftError err = wf_slice_timing_for(freq_hz, t);
     if (err != WEFT_ERROR_NONE)
         return err;
     if (wf_slice_has_other_pwm(pin) && g_slice_timing[wf_slice_of(pin)].freq_hz != freq_hz)
@@ -159,7 +159,7 @@ void
 weft_outputs_pwm_config(uint32_t freq_hz, WeftMsgPwmConfig *config)
 {
     const uint32_t sys_clock_hz = clock_get_hz(clk_sys);
-    const WeftPwmTiming t = weft_pwm_timing_for(sys_clock_hz, wf_pwm_freq_or_default(freq_hz));
+    const WeftPwmTiming t = weft_pwm_timing_for(sys_clock_hz, wf_slice_freq_or_default(freq_hz));
     /* ticks of 1/16 system clock cycle (the divider resolution), so period_ticks is exact */
     config->ticks_per_s = (uint64_t)sys_clock_hz * 16u;
     config->period_ticks = t.valid ? (uint32_t)t.div16 * ((uint32_t)t.wrap + 1u) : 0;
@@ -170,7 +170,7 @@ WeftError
 weft_outputs_check_pwm(uint pin, uint32_t freq_hz)
 {
     WeftSliceTiming t;
-    return wf_pwm_prepare(pin, wf_pwm_freq_or_default(freq_hz), &t);
+    return wf_slice_prepare(pin, wf_slice_freq_or_default(freq_hz), &t);
 }
 
 void
@@ -180,7 +180,7 @@ weft_outputs_configure_pwm(uint pin, uint32_t freq_hz)
     const uint slice = wf_slice_of(pin);
     if (!wf_slice_has_other_pwm(pin)) {
         WeftSliceTiming t;
-        wf_pwm_timing_for(wf_pwm_freq_or_default(freq_hz), &t); /* checked by weft_outputs_check_pwm() */
+        wf_slice_timing_for(wf_slice_freq_or_default(freq_hz), &t); /* checked by weft_outputs_check_pwm() */
         wf_slice_apply_timing(slice, &t);
     }
 
@@ -382,7 +382,7 @@ weft_outputs_write_pwm(uint pin, uint16_t duty, uint32_t freq_hz, uint64_t exec_
 
     WeftOutputAction a = {.pin = (uint8_t)pin, .value = duty};
     if (freq_hz != 0) {
-        err = wf_pwm_prepare(pin, freq_hz, &a.timing);
+        err = wf_slice_prepare(pin, freq_hz, &a.timing);
         if (err != WEFT_ERROR_NONE)
             return err;
     }

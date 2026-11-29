@@ -85,7 +85,7 @@ TEST_CASE("The clock filter finds the offset despite jitter")
     filter.reset();
     CHECK_FALSE(filter.hasEstimate());
     CHECK(filter.acceptedCount() == 0);
-    CHECK(filter.minRttUs() == -1);
+    CHECK(filter.bestRttUs() == -1);
 }
 
 TEST_CASE("The clock filter ignores outliers")

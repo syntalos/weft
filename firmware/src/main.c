@@ -107,7 +107,7 @@ wf_send_ident(const WeftDecoder *d)
         .fw_patch = WEFT_FW_VERSION_PATCH,
         .gpio_count = NUM_BANK0_GPIOS,
         .adc_channel_count = NUM_ADC_CHANNELS,
-        .adc_ext_channel_mask = weft_adc_ext_channel_mask(),
+        .adc_ext_channel_mask = weft_adc_stream_ext_channel_mask(),
         .pwm_slices = NUM_PWM_SLICES,
         .max_payload = WEFT_MAX_PAYLOAD,
         .adc_base_pin = ADC_BASE_PIN,
@@ -268,7 +268,7 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
             return;
         uint16_t value;
         uint64_t t_us;
-        const WeftError err = weft_adc_read_once(m.channel, &value, &t_us);
+        const WeftError err = weft_adc_stream_read_once(m.channel, &value, &t_us);
         if (err != WEFT_ERROR_NONE) {
             wf_send_result(d, err);
             return;
@@ -330,13 +330,14 @@ wf_dispatch(const WeftDecoder *d, uint64_t t_rx)
  */
 
 /*
- * Take a request only while its reply is sure to fit in the queue. Otherwise the requests stay
- * in the RX FIFO, and once that is full the host's writes stall until we catch up.
+ * Feed the decoder only while weft_usb_link_can_reply(), i.e. while the reply queue has room for the
+ * largest reply. Otherwise requests stay in the RX FIFO, and once that is full, the host's writes
+ * stall until we catch up.
  */
 static void
 wf_pump_rx(void)
 {
-    while (weft_usb_link_reply_room()) {
+    while (weft_usb_link_can_reply()) {
         if (g_rx_pos == g_rx_len) {
             g_rx_pos = 0;
             g_rx_len = weft_usb_link_read(g_rx_buf, sizeof(g_rx_buf));
@@ -425,6 +426,7 @@ main(void)
             continue;
 
         wf_pump_rx();
+        weft_pins_resume_paused();
         if (g_streams & WEFT_STREAM_DIGITAL)
             wf_pump_digital_events();
         if (g_streams & WEFT_STREAM_ADC)

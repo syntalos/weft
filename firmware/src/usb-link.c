@@ -85,7 +85,7 @@ weft_usb_link_connected(void)
 }
 
 bool
-weft_usb_link_reply_room(void)
+weft_usb_link_can_reply(void)
 {
     return WEFT_REPLY_QUEUE_SIZE - wf_replies_queued() >= WEFT_REPLY_MAX_FRAME;
 }

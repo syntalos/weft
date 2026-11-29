@@ -53,7 +53,7 @@ public:
     double jitterUs() const;
 
     /** Best recent round trip, the reference for rejecting exchanges. -1 before the first exchange. */
-    int64_t minRttUs() const;
+    int64_t bestRttUs() const;
 
     size_t acceptedCount() const;
     size_t rejectedCount() const;
@@ -73,7 +73,7 @@ private:
     double m_driftPpm{0};
     double m_jitterUs{0};
 
-    int64_t m_minRtt{-1};
+    int64_t m_bestRtt{-1};
     size_t m_accepted{0};
     size_t m_rejected{0};
 };

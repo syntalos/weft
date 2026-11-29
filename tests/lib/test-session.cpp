@@ -259,9 +259,10 @@ TEST_CASE_METHOD(Fixture, "Stream data reaches the handler")
     REQUIRE(handler.events.size() == 2);
     CHECK(handler.events[0].pin == 3);
     CHECK(handler.events[0].level);
-    CHECK(handler.events[0].snapshot);
+    CHECK(handler.events[0].kind == weft::DigitalEventKind::Snapshot);
     CHECK_FALSE(handler.events[0].lostBefore);
     CHECK(handler.events[1].tDevUs == 2000);
+    CHECK(handler.events[1].kind == weft::DigitalEventKind::Edge);
     CHECK(handler.events[1].lostBefore);
 
     CHECK(handler.overflows == std::vector<uint32_t>{5});
@@ -274,6 +275,21 @@ TEST_CASE_METHOD(Fixture, "Stream data reaches the handler")
     CHECK(stats.digitalEvents == 2);
     CHECK(stats.lostDigitalEvents == 5);
     CHECK(stats.malformedMessages == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "Paused and resumed inputs are marked")
+{
+    // lost events can come before any kind of event
+    board.emitDigitalEvent(21, true, 1000, WEFT_EVF_PAUSED | WEFT_EVF_OVERFLOW_BEFORE);
+    board.emitDigitalEvent(21, false, 101000, WEFT_EVF_SNAPSHOT | WEFT_EVF_RESUMED);
+    deliver();
+
+    REQUIRE(handler.events.size() == 2);
+    CHECK(handler.events[0].kind == weft::DigitalEventKind::Paused);
+    CHECK(handler.events[0].lostBefore);
+    CHECK(handler.events[0].level);
+    CHECK(handler.events[1].kind == weft::DigitalEventKind::Resumed);
+    CHECK(handler.events[1].tDevUs == 101000);
 }
 
 TEST_CASE_METHOD(Fixture, "ADC blocks are unpacked with exact row times")

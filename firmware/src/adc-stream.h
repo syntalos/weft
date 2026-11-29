@@ -26,13 +26,13 @@
 void weft_adc_stream_init(void);
 
 /** True if GPIO @p pin is wired to an ADC channel (all but the temperature sensor are). */
-static inline bool weft_adc_pin_has_channel(uint pin)
+static inline bool weft_adc_stream_pin_has_channel(uint pin)
 {
     return pin >= ADC_BASE_PIN && pin < ADC_BASE_PIN + ADC_TEMPERATURE_CHANNEL_NUM;
 }
 
 /** Mask of the ADC channels on host-configurable pins, the others are internal (temperature sensor, VSYS). */
-uint16_t weft_adc_ext_channel_mask(void);
+uint16_t weft_adc_stream_ext_channel_mask(void);
 
 /** Highest ADC stream rate in samples per second over all channels, as reported in IDENT. */
 uint32_t weft_adc_stream_max_rate(void);
@@ -71,7 +71,7 @@ uint16_t weft_adc_stream_take_block(uint8_t *payload);
  * While streaming, return the most recent streamed value instead, or WEFT_ERROR_BUSY if
  * @p channel is not streamed or no block was taken yet.
  */
-WeftError weft_adc_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us);
+WeftError weft_adc_stream_read_once(uint8_t channel, uint16_t *value, uint64_t *t_us);
 
 /** Stop acquisition and forget the configuration. */
 void weft_adc_stream_reset(void);

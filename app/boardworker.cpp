@@ -393,7 +393,7 @@ void BoardWorker::onDigitalEvent(const weft::DigitalEvent &event)
 {
     m_events.append(event);
 
-    if (!m_loopback || event.pin != m_loopback->params.inPin || event.snapshot)
+    if (!m_loopback || event.pin != m_loopback->params.inPin || event.kind != weft::DigitalEventKind::Edge)
         return;
     auto &lb = *m_loopback;
     if (event.level && !lb.riseUs.has_value())

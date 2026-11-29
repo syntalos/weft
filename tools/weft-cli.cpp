@@ -187,12 +187,26 @@ public:
 
     void onDigitalEvent(const weft::DigitalEvent &event) override
     {
+        std::string_view note;
+        switch (event.kind) {
+        case weft::DigitalEventKind::Edge:
+            break;
+        case weft::DigitalEventKind::Snapshot:
+            note = " (snapshot)";
+            break;
+        case weft::DigitalEventKind::Paused:
+            note = " (too many edges, paused)";
+            break;
+        case weft::DigitalEventKind::Resumed:
+            note = " (resumed)";
+            break;
+        }
         std::println(
             "{}  GPIO {} {}{}{}",
             timeOf(event.tDevUs),
             event.pin,
             event.level ? "high" : "low",
-            event.snapshot ? " (snapshot)" : "",
+            note,
             event.lostBefore ? ", events were lost before" : "");
     }
 

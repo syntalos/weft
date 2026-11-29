@@ -625,8 +625,19 @@ void MainWindow::showDigitalEvents(const QList<weft::DigitalEvent> &events)
                            .arg(Plot::formatNumber(static_cast<double>(ev.tDevUs) / 1e6, 6), 14)
                            .arg(ev.pin, 2)
                            .arg(ev.level ? tr("↑ high") : tr("↓ low"));
-        if (ev.snapshot)
+        switch (ev.kind) {
+        case weft::DigitalEventKind::Edge:
+            break;
+        case weft::DigitalEventKind::Snapshot:
             line += tr("   (current level)");
+            break;
+        case weft::DigitalEventKind::Paused:
+            line += tr("   (too many edges: not reported for a moment)");
+            break;
+        case weft::DigitalEventKind::Resumed:
+            line += tr("   (reported again)");
+            break;
+        }
         if (ev.lostBefore)
             line += tr("   (events were lost before this one)");
         lines.append(line);

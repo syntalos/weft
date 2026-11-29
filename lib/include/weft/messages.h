@@ -194,11 +194,23 @@ struct Reply {
  * Unsolicited messages
  */
 
+/**
+ * The report kind of a digital event.
+ * All kinds carry the input's level at the event's time.
+ */
+enum class DigitalEventKind : uint8_t {
+    Edge,     ///< the input changed to this level
+    Snapshot, ///< the input's level without a change, e.g. its initial state
+    Paused,   ///< the input had too many edges, its edges are not reported until Resumed
+    Resumed,  ///< the paused input is reported again, from this level on
+};
+
+/// An edge or level of a digital input.
 struct DigitalEvent {
     uint8_t pin{0};
     bool level{false};
-    bool snapshot{false};   ///< a level snapshot (e.g. the initial state), not an edge
-    bool lostBefore{false}; ///< events were lost right before this one
+    DigitalEventKind kind{DigitalEventKind::Edge};
+    bool lostBefore{false}; ///< events of any input were lost right before this one
     uint64_t tDevUs{0};
 };
 
