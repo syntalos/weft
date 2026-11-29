@@ -603,6 +603,9 @@ void MainWindow::streamingChanged(bool streaming)
     m_busy = false;
     m_streaming = streaming;
     updateActions();
+    // send the ADC changes made while streaming, sendAdcConfig() skips answered ones
+    if (!streaming)
+        m_adcConfigTimer->start();
 }
 
 void MainWindow::showMessage(const QString &text, bool problem)
