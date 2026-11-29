@@ -262,6 +262,16 @@ TEST_CASE_METHOD(Fixture, "calibrateClock() fails without a clock estimate")
     CHECK(board.calibrateClock(4).error().kind == weft::ErrorKind::Disconnected);
 }
 
+TEST_CASE_METHOD(Fixture, "calibrateClock() refuses to run while requests are in flight")
+{
+    REQUIRE(board.connect());
+    REQUIRE(board.session().send(weft::CmdReadDigital{.pin = 8}));
+    const auto r = board.calibrateClock(4);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().kind == weft::ErrorKind::InvalidArgument);
+    CHECK(fake.requestsOfType(WEFT_MSG_PING).empty());
+}
+
 TEST_CASE_METHOD(Fixture, "Stream data that arrives during a blocking call is not lost")
 {
     REQUIRE(board.connect());

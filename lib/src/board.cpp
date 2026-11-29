@@ -289,6 +289,12 @@ Result<void> Board::configure(const BoardConfig &config)
 
 Result<unsigned> Board::calibrateClock(unsigned exchanges)
 {
+    // each wait below ends with the next reply, which has to be the PONG of its ping
+    if (d->session.requestsInFlight() != 0)
+        return std::unexpected(makeError(
+            ErrorKind::InvalidArgument,
+            "The clock can not be calibrated while requests are waiting for their reply"));
+
     unsigned accepted = 0;
     for (unsigned i = 0; i < exchanges; i++) {
         const size_t acceptedBefore = d->session.clockStatus().accepted;

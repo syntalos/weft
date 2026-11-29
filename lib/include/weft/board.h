@@ -96,8 +96,9 @@ public:
 
     /**
      * Exchange @p exchanges pings one after another, so the clock estimate is ready before
-     * streaming starts. Fails on transport errors, and with ErrorKind::Timeout if the session
-     * has no clock estimate afterwards.
+     * streaming starts. Fails on transport errors, with ErrorKind::InvalidArgument while other
+     * requests are in flight, and with ErrorKind::Timeout if the session has no clock estimate
+     * afterwards. The handler must not send requests in the meantime.
      * @return The number of exchanges that were accepted for the clock estimate.
      */
     Result<unsigned> calibrateClock(unsigned exchanges = 48);
