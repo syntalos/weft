@@ -6,6 +6,7 @@
 
 #include "boardworker.h"
 
+#include <QScopeGuard>
 #include <QTimer>
 #include <algorithm>
 #include <limits>
@@ -302,8 +303,14 @@ void BoardWorker::readIncoming()
 
 void BoardWorker::writePending()
 {
-    if (!m_board)
+    // QSerialPort::flush() emits bytesWritten, which would get us here again before the
+    // written bytes are consumed, and send them twice
+    if (!m_board || m_writing)
         return;
+    m_writing = true;
+    const auto writingDone = qScopeGuard([this] {
+        m_writing = false;
+    });
     auto &session = m_board->session();
     while (session.hasPendingOutput()) {
         const auto n = m_transport.write(session.pendingOutput(), 0ms);

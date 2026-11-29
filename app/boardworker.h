@@ -130,6 +130,7 @@ private:
     QTimer *m_loopbackTimer;
 
     bool m_streaming{false};
+    bool m_writing{false}; ///< writePending() is running
 
     QList<weft::DigitalEvent> m_events;
     AnalogChunk m_chunk;
