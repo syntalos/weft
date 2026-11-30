@@ -5,7 +5,7 @@
         {
             "name": "dev",
             "displayName": "Everything (debug)",
-            "description": "Library, Weft Workbench and tests in debug mode, plus the firmware images",
+            "description": "Library, tools, Weft Workbench and tests in debug mode, plus the firmware images",
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/dev",
             "cacheVariables": {
