@@ -12,7 +12,7 @@
 #include <limits>
 #include <thread>
 
-#include "plotutils.h"
+#include "utils.h"
 
 using namespace std::chrono_literals;
 
@@ -33,7 +33,7 @@ constexpr int64_t LOOPBACK_LEAD_US = 5000;
 QString describe(QList<int64_t> values)
 {
     if (values.isEmpty())
-        return QStringLiteral("–");
+        return NO_VALUE;
     std::ranges::sort(values);
     return QStringLiteral("min %1, median %2, max %3 µs")
         .arg(values.front())

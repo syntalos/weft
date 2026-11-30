@@ -13,6 +13,7 @@
 
 #include "linkdata.h"
 #include "plotutils.h"
+#include "utils.h"
 
 namespace
 {
@@ -122,7 +123,7 @@ void ScopeView::paintEvent(QPaintEvent *)
         p.drawText(
             QRect(x - 60, plot.bottom() + 4, 120, lineHeight),
             Qt::AlignHCenter | Qt::AlignTop,
-            Plot::formatNumber(t, xDecimals));
+            formatNumber(t, xDecimals));
     }
     p.setPen(grid);
     p.drawRect(plot);

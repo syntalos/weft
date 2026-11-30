@@ -10,25 +10,16 @@
 #include <QList>
 #include <QRect>
 #include <QString>
-#include <string_view>
 #include <utility>
 
 class QPainter;
 class QWidget;
 
-inline QString qstr(std::string_view s)
-{
-    return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
-}
-
 /**
- * Small helpers shared by the plot widgets, and number formatting for the whole app.
+ * Small helpers shared by the plot widgets.
  */
 namespace Plot
 {
-
-/** A number for display, in the user's locale but without group separators. */
-QString formatNumber(double value, int decimals);
 
 /** A "nice" step (1, 2 or 5 times a power of ten) for at most @p maxTicks steps over @p range. */
 double niceStep(double range, int maxTicks);

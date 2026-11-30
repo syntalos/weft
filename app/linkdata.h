@@ -30,6 +30,12 @@ struct AdcAnswer {
     uint16_t channelMask{0};
     uint32_t requestedPeriodNs{0};
     std::expected<weft::AdcTiming, QString> timing{}; ///< timing the board picked, error message if the request failed
+
+    /** True if this answers a CmdSetAdc with the channel mask and period of @p adc. */
+    bool answers(const weft::CmdSetAdc &adc) const
+    {
+        return channelMask == adc.channelMask && requestedPeriodNs == adc.periodNs;
+    }
 };
 
 /**

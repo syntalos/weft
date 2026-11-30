@@ -25,6 +25,8 @@ qt_add_executable(weft-workbench WIN32 MACOSX_BUNDLE
     rtthistogram.h
     scopeview.cpp
     scopeview.h
+    utils.cpp
+    utils.h
 )
 
 target_compile_definitions(weft-workbench PRIVATE WEFT_VERSION="${PROJECT_VERSION}")

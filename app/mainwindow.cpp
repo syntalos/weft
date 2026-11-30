@@ -31,9 +31,9 @@
 #include <cmath>
 
 #include "pintable.h"
-#include "plotutils.h"
 #include "rtthistogram.h"
 #include "scopeview.h"
+#include "utils.h"
 
 namespace
 {
@@ -44,24 +44,11 @@ constexpr int PIN_VALUE_INTERVAL_MS = 250;
 constexpr int ADC_CONFIG_DELAY_MS = 300;
 // upper end of the ADC rate field until a board reports its limit
 constexpr double ADC_RATE_FIELD_MAX = 1e6;
-const QString NO_VALUE = QStringLiteral("–");
 
 /// on Windows, the description is not the USB product string, so only the USB IDs can match
 weft::PortMatch matchPort(const QSerialPortInfo &port)
 {
     return weft::matchPort(port.description().toStdString(), port.vendorIdentifier(), port.productIdentifier());
-}
-
-/// e.g. "2 h 05 min 13 s"
-QString formatDuration(uint64_t us)
-{
-    const uint64_t s = us / 1000000;
-    if (s < 3600)
-        return QObject::tr("%1 min %2 s").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
-    return QObject::tr("%1 h %2 min %3 s")
-        .arg(s / 3600)
-        .arg(s / 60 % 60, 2, 10, QLatin1Char('0'))
-        .arg(s % 60, 2, 10, QLatin1Char('0'));
 }
 
 QLabel *valueLabel()
@@ -111,12 +98,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_connectAction = toolbar->addAction(tr("Connect"), this, &MainWindow::toggleConnection);
     toolbar->addSeparator();
     toolbar->addWidget(new QLabel(tr("ADC rate ")));
-    m_rateSpin = new QDoubleSpinBox;
-    // lowest rate whose period still fits into 32 bit of nanoseconds
-    m_rateSpin->setRange(0.3, ADC_RATE_FIELD_MAX);
+    // 0.3 Hz is the lowest rate whose period still fits into 32 bit of nanoseconds
+    m_rateSpin = createDoubleSpinBox(0.3, ADC_RATE_FIELD_MAX, 1000, tr(" Hz"));
     m_rateSpin->setDecimals(1);
-    m_rateSpin->setValue(1000);
-    m_rateSpin->setSuffix(tr(" Hz"));
     m_rateSpin->setToolTip(tr("Sampling rate of each streamed analog channel"));
     toolbar->addWidget(m_rateSpin);
     m_streamAction = toolbar->addAction(tr("Start streaming"), this, &MainWindow::toggleStreaming);
@@ -180,10 +164,7 @@ QWidget *MainWindow::createPinsPage()
     auto *layout = new QVBoxLayout(page);
 
     auto *pulseRow = new QHBoxLayout;
-    auto *pulseSpin = new QSpinBox;
-    pulseSpin->setRange(1, 10000000);
-    pulseSpin->setValue(10000);
-    pulseSpin->setSuffix(tr(" µs"));
+    auto *pulseSpin = createSpinBox(1, 10000000, 10000, tr(" µs"));
     pulseRow->addWidget(new QLabel(tr("Pulse length")));
     pulseRow->addWidget(pulseSpin);
     pulseRow->addStretch();
@@ -214,10 +195,7 @@ QWidget *MainWindow::createAnalogPage()
     auto *layout = new QVBoxLayout(page);
 
     auto *row = new QHBoxLayout;
-    auto *windowSpin = new QDoubleSpinBox;
-    windowSpin->setRange(0.1, 60);
-    windowSpin->setValue(2);
-    windowSpin->setSuffix(tr(" s"));
+    auto *windowSpin = createDoubleSpinBox(0.1, 60, 2, tr(" s"));
     m_adcInfoLabel = new QLabel;
     m_adcInfoLabel->setWordWrap(true);
     row->addWidget(new QLabel(tr("Time window")));
@@ -301,19 +279,12 @@ QWidget *MainWindow::createLoopbackPage()
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
-    const auto spin = [](int min, int max, int value, const QString &suffix = {}) {
-        auto *s = new QSpinBox;
-        s->setRange(min, max);
-        s->setValue(value);
-        s->setSuffix(suffix);
-        return s;
-    };
     const LoopbackParams defaults;
-    m_lbOutPin = spin(0, 47, defaults.outPin);
-    m_lbInPin = spin(0, 47, defaults.inPin);
-    m_lbCount = spin(1, 10000, defaults.count);
-    m_lbInterval = spin(1, 10000, defaults.intervalMs, tr(" ms"));
-    m_lbPulse = spin(1, 1000000, static_cast<int>(defaults.pulseUs), tr(" µs"));
+    m_lbOutPin = createSpinBox(0, 47, defaults.outPin);
+    m_lbInPin = createSpinBox(0, 47, defaults.inPin);
+    m_lbCount = createSpinBox(1, 10000, defaults.count);
+    m_lbInterval = createSpinBox(1, 10000, defaults.intervalMs, tr(" ms"));
+    m_lbPulse = createSpinBox(1, 1000000, static_cast<int>(defaults.pulseUs), tr(" µs"));
 
     auto *form = new QFormLayout;
     form->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
@@ -500,8 +471,7 @@ void MainWindow::updateAdcInfo()
     // analogChannelMask() is 0 without a board
     const auto valid = m_board.has_value() && channelCount > 0 ? weft::validate(adc, *m_board) : weft::Result<void>{};
     // m_adcAnswer only counts if it answers the current channel mask and period
-    const bool answered = m_adcAnswer.has_value() && m_adcAnswer->channelMask == mask
-                          && m_adcAnswer->requestedPeriodNs == adc.periodNs;
+    const bool answered = m_adcAnswer.has_value() && m_adcAnswer->answers(adc);
     m_adcRateValid = valid.has_value() && (!answered || m_adcAnswer->timing.has_value());
     updateActions();
 
@@ -520,12 +490,12 @@ void MainWindow::updateAdcInfo()
     }
     QString text = tr("%1 channel(s), each sampled at %2 Hz.")
                        .arg(channelCount)
-                       .arg(Plot::formatNumber(m_rateSpin->value(), m_rateSpin->decimals()));
+                       .arg(formatNumber(m_rateSpin->value(), m_rateSpin->decimals()));
     // not every rate is exact, the board samples at the closest one it can do
     if (answered) {
         const double exact = m_adcAnswer->timing->rateHz();
         if (std::abs(exact - m_rateSpin->value()) > exact * 1e-9)
-            text += tr(" The board gets closest with %1 Hz.").arg(Plot::formatNumber(exact, 4));
+            text += tr(" The board gets closest with %1 Hz.").arg(formatNumber(exact, 4));
     }
     m_adcInfoLabel->setText(text);
 }
@@ -545,7 +515,7 @@ void MainWindow::sendAdcConfig()
     const weft::CmdSetAdc adc{.channelMask = mask, .periodNs = adcPeriodNs()};
     if (!weft::validate(adc, *m_board))
         return;
-    if (m_adcAnswer.has_value() && m_adcAnswer->channelMask == mask && m_adcAnswer->requestedPeriodNs == adc.periodNs)
+    if (m_adcAnswer.has_value() && m_adcAnswer->answers(adc))
         return;
     inWorker([worker = m_worker, adc] {
         worker->configureAdc(adc.channelMask, adc.periodNs);
@@ -626,7 +596,7 @@ void MainWindow::showDigitalEvents(const QList<weft::DigitalEvent> &events)
     lines.reserve(events.size());
     for (const auto &ev : events) {
         QString line = QStringLiteral("%1 s   GPIO %2   %3")
-                           .arg(Plot::formatNumber(static_cast<double>(ev.tDevUs) / 1e6, 6), 14)
+                           .arg(formatNumber(static_cast<double>(ev.tDevUs) / 1e6, 6), 14)
                            .arg(ev.pin, 2)
                            .arg(ev.level ? tr("↑ high") : tr("↓ low"));
         switch (ev.kind) {
@@ -674,15 +644,14 @@ void MainWindow::showLinkStats(const LinkStats &stats)
     const auto drift = clock.estimate ? clock.estimate->driftPpm : std::nullopt;
     if (drift) {
         m_driftLabel->setText(tr("%1 ppm: the board's clock runs %2 by %3 ms per hour")
-                                  .arg(Plot::formatNumber(*drift, 2))
+                                  .arg(formatNumber(*drift, 2))
                                   .arg(*drift >= 0 ? tr("fast") : tr("slow"))
-                                  .arg(Plot::formatNumber(std::abs(*drift) * 3.6, 2)));
+                                  .arg(formatNumber(std::abs(*drift) * 3.6, 2)));
     } else {
         m_driftLabel->setText(tr("measuring…"));
     }
     m_jitterLabel->setText(
-        clock.estimate ? tr("± %1 µs between single pings").arg(Plot::formatNumber(clock.estimate->jitterUs, 1))
-                       : NO_VALUE);
+        clock.estimate ? tr("± %1 µs between single pings").arg(formatNumber(clock.estimate->jitterUs, 1)) : NO_VALUE);
     m_rttLabel->setText(clock.bestRttUs ? tr("%1 µs").arg(*clock.bestRttUs) : NO_VALUE);
     m_pingsLabel->setText(tr("%1 accepted by the clock filter, %2 rejected").arg(clock.accepted).arg(clock.rejected));
     m_framesLabel->setText(tr("%1 received; %2 CRC errors, %3 framing errors, %4 malformed, %5 unmatched replies")
@@ -695,7 +664,7 @@ void MainWindow::showLinkStats(const LinkStats &stats)
     m_blocksLabel->setText(tr("%1 received, %2 dropped; %3 rows/s")
                                .arg(s.adcBlocks)
                                .arg(s.droppedAdcBlocks)
-                               .arg(Plot::formatNumber(stats.adcRowRate, 1)));
+                               .arg(formatNumber(stats.adcRowRate, 1)));
     m_rttHistogram->setCounts(stats.rttAccepted, stats.rttRejected);
 }
 

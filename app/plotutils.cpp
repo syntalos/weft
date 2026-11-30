@@ -6,20 +6,12 @@
 
 #include "plotutils.h"
 
-#include <QLocale>
 #include <QPainter>
 #include <QWidget>
 #include <cmath>
 
 namespace Plot
 {
-
-QString formatNumber(double value, int decimals)
-{
-    QLocale locale;
-    locale.setNumberOptions(QLocale::OmitGroupSeparator);
-    return locale.toString(value, 'f', decimals);
-}
 
 double niceStep(double range, int maxTicks)
 {

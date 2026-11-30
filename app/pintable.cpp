@@ -16,7 +16,7 @@
 #include <QSpinBox>
 #include <cmath>
 
-#include "plotutils.h"
+#include "utils.h"
 
 namespace
 {
@@ -31,7 +31,7 @@ QString levelText(bool level)
 
 QString dutyText(uint16_t duty)
 {
-    return QStringLiteral("%1 %").arg(Plot::formatNumber(duty * 100.0 / 65535.0, 1));
+    return QStringLiteral("%1 %").arg(formatNumber(dutyToFraction(duty) * 100.0, 1));
 }
 
 } // namespace
@@ -67,8 +67,13 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
 
         row.mode = new QComboBox;
         row.edges = new QComboBox;
-        row.debounce = new QSpinBox;
-        row.pwmFreq = new QSpinBox;
+        const auto pwmRange = weft::pwmFrequencyRange(*board);
+        row.debounce = createSpinBox(0, 1000000, 0, tr(" µs"));
+        row.pwmFreq = createSpinBox(
+            static_cast<int>(pwmRange.minHz),
+            static_cast<int>(pwmRange.maxHz),
+            1000,
+            tr(" Hz"));
         row.state = new QLabel;
         row.state->setTextFormat(Qt::RichText);
         row.state->setContentsMargins(4, 0, 4, 0);
@@ -95,12 +100,6 @@ void PinTable::setBoard(const std::optional<weft::BoardInfo> &board)
         row.edges->addItem(tr("both"), static_cast<int>(weft::Edges::Both));
         row.edges->addItem(tr("rising"), static_cast<int>(weft::Edges::Rising));
         row.edges->addItem(tr("falling"), static_cast<int>(weft::Edges::Falling));
-        row.debounce->setRange(0, 1000000);
-        row.debounce->setSuffix(tr(" µs"));
-        const auto pwmRange = weft::pwmFrequencyRange(*board);
-        row.pwmFreq->setRange(static_cast<int>(pwmRange.minHz), static_cast<int>(pwmRange.maxHz));
-        row.pwmFreq->setValue(1000);
-        row.pwmFreq->setSuffix(tr(" Hz"));
 
         setCellWidget(gpio, ColMode, row.mode);
         setCellWidget(gpio, ColEdges, row.edges);
@@ -186,7 +185,7 @@ void PinTable::showPwmTiming(int gpio, const weft::PwmTiming &timing)
     if (row.controlMode != weft::PinMode::Pwm)
         return;
     row.pwmFreq->setToolTip(tr("The board generates %1 Hz, with %2 duty steps.")
-                                .arg(QString::number(timing.frequencyHz(), 'f', 3))
+                                .arg(formatNumber(timing.frequencyHz(), 3))
                                 .arg(timing.dutySteps));
 }
 
@@ -349,12 +348,12 @@ void PinTable::rebuildControl(int gpio)
         row.state->setText(dutyText(row.output.duty));
         auto *slider = new QSlider(Qt::Horizontal);
         slider->setRange(0, 1000);
-        slider->setValue(static_cast<int>(std::lround(row.output.duty * 1000.0 / 65535.0)));
+        slider->setValue(static_cast<int>(std::lround(dutyToFraction(row.output.duty) * 1000.0)));
         slider->setToolTip(tr("Duty cycle"));
         layout->addWidget(slider);
         connect(slider, &QSlider::valueChanged, this, [this, gpio](int permille) {
             auto &r = m_rows[gpio];
-            r.output.duty = static_cast<uint16_t>(std::lround(permille * 65535.0 / 1000.0));
+            r.output.duty = dutyFromFraction(permille / 1000.0);
             r.state->setText(dutyText(r.output.duty));
             sendPwm(gpio);
         });
@@ -400,5 +399,5 @@ void PinTable::showAnalogValue(int channel, int value)
     if (gpio < 0 || gpio >= m_rows.size() || modeOf(gpio) != weft::PinMode::AnalogIn)
         return;
     m_rows[gpio].state->setText(
-        tr("%1 (%2 V)").arg(value).arg(Plot::formatNumber(value * ADC_REFERENCE_V / weft::ADC_FULL_SCALE, 3)));
+        tr("%1 (%2 V)").arg(value).arg(formatNumber(value * ADC_REFERENCE_V / weft::ADC_FULL_SCALE, 3)));
 }
