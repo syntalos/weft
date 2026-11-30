@@ -5,18 +5,18 @@
 
 set(WEFT_TARGET syntalos-weft)
 add_executable(${WEFT_TARGET}
-    src/main.c
-    src/usb-descriptors.c
-    src/usb-link.c
-    src/usb-reset-iface.c
-    src/pins.c
-    src/outputs.c
-    src/adc-stream.c
+    main.c
+    usb-descriptors.c
+    usb-link.c
+    usb-reset-iface.c
+    pins.c
+    outputs.c
+    adc-stream.c
     ../protocol/weft-frame.c
 )
 
 target_include_directories(${WEFT_TARGET} PRIVATE
-    ${CMAKE_CURRENT_LIST_DIR}/src
+    ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/../protocol
 )
 
@@ -57,6 +57,6 @@ pico_add_extra_outputs(${WEFT_TARGET})
 
 # metadata (visible via `picotool info`)
 pico_set_program_name(${WEFT_TARGET} "Syntalos Weft")
-pico_set_program_description(${WEFT_TARGET} "Timestamped low-latency digital/analog I/O for Syntalos")
+pico_set_program_description(${WEFT_TARGET} "Timestamped low-latency digital/analog I/O")
 pico_set_program_version(${WEFT_TARGET} "${PROJECT_VERSION}")
 pico_set_program_url(${WEFT_TARGET} "https://github.com/syntalos/weft")

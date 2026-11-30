@@ -1,8 +1,7 @@
 # libweft: talks to Weft boards from a host computer.
 #
 # Usable from the top-level project, standalone (cmake -S lib), or from other CMake projects
-# via add_subdirectory(). Programs link against weft::weft.
-# Keep the source list in sync with meson.build.
+# via add_subdirectory().
 cmake_minimum_required(VERSION 3.21)
 if(DEFINED WEFT_VERSION)
     project(libweft VERSION ${WEFT_VERSION} LANGUAGES C CXX)
@@ -19,6 +18,7 @@ set_target_properties(weft-protocol PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
+# Keep the source list in sync with meson.build
 add_library(weft STATIC
     src/board.cpp
     src/clockfilter.cpp
