@@ -1,0 +1,86 @@
+name: Documentation
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  MRDOCS_VERSION: 2026.11.10
+
+jobs:
+  build:
+    name: Build API reference
+    runs-on: ubuntu-latest
+    container: debian:stable
+
+    steps:
+    - name: Install dependencies
+      run: |
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+          ca-certificates \
+          curl \
+          xz-utils \
+          git \
+          g++ \
+          cmake \
+          ninja-build
+
+    - name: Install MrDocs ${{ env.MRDOCS_VERSION }}
+      run: |
+        mkdir -p /opt/mrdocs
+        curl -fsSL "https://github.com/cppalliance/mrdocs/releases/download/${MRDOCS_VERSION}/MrDocs-${MRDOCS_VERSION}-Linux.tar.xz" \
+          | tar -xJ -C /opt/mrdocs --strip-components=1
+        /opt/mrdocs/bin/mrdocs --version
+
+    - uses: actions/checkout@v7
+
+    - name: Generate
+      env:
+        # MrDocs configures lib/ with CMake to get the compile commands
+        CMAKE_GENERATOR: Ninja
+      run: |
+        /opt/mrdocs/bin/mrdocs \
+          --config=docs/mrdocs.yml \
+          --output="$GITHUB_WORKSPACE/html"
+
+    - name: Upload documentation
+      uses: actions/upload-artifact@v7
+      with:
+        name: libweft-docs
+        path: html/
+        if-no-files-found: error
+
+  deploy:
+    name: Publish to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+    # upload-pages-artifact runs outside of the build container, as it relies on runner paths
+    - name: Download documentation
+      uses: actions/download-artifact@v8
+      with:
+        name: libweft-docs
+        path: html
+
+    - name: Upload Pages artifact
+      uses: actions/upload-pages-artifact@v5
+      with:
+        path: html
+
+    - name: Deploy
+      id: deployment
+      uses: actions/deploy-pages@v5
