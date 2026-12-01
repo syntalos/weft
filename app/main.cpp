@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 
 #include "mainwindow.h"
 
@@ -15,6 +16,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("Weft Workbench"));
     QApplication::setOrganizationName(QStringLiteral("Syntalos"));
     QApplication::setApplicationVersion(QStringLiteral(WEFT_VERSION));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/weft-workbench.png")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Try out and test Weft I/O boards."));
