@@ -1,0 +1,251 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+env:
+  # the Pico SDK fetches the picotool version that matches it
+  PICO_SDK_VERSION: 2.3.1
+
+jobs:
+  revision:
+    name: Revision check
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version-numeric: ${{ steps.version.outputs.version-numeric }}
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Determine revision number
+      id: version
+      run: |
+        # Tagged builds get the tag's version, others the last tag (or the version in
+        # CMakeLists.txt if there is none yet) plus the number of commits since then
+        last_tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+        if [ -n "$last_tag" ]; then
+          base_version=${last_tag#v}
+          commit_count=$(git rev-list --count "${last_tag}..HEAD")
+        else
+          base_version=$(sed -n 's/^set(WEFT_VERSION \([0-9.]*\))$/\1/p' CMakeLists.txt)
+          commit_count=$(git rev-list --count HEAD)
+        fi
+        version=$base_version
+        if [ "$commit_count" -gt 0 ]; then
+          version+="+git$commit_count"
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "version-numeric=${base_version%%[!0-9.]*}" >> "$GITHUB_OUTPUT"
+        echo "Version: $version"
+
+
+  build-linux:
+    name: ${{ matrix.display_name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - display_name: Debian Stable
+            image: debian:stable
+          - display_name: Ubuntu 26.04 LTS
+            image: ubuntu:26.04
+          - display_name: Debian Testing
+            image: debian:testing
+            experimental: true
+
+    steps:
+    - name: Install dependencies
+      run: |
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+          ca-certificates \
+          git \
+          g++ \
+          cmake \
+          ninja-build \
+          catch2 \
+          qt6-base-dev \
+          qt6-serialport-dev
+
+    - uses: actions/checkout@v7
+
+    - name: Configure
+      run: |
+        g++ --version
+        cmake -G Ninja -B build \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+          -DFIRMWARE=OFF \
+          -DDOCS=OFF
+
+    - name: Build
+      run: cmake --build build
+
+    - name: Test
+      run: ctest --test-dir build --output-on-failure
+
+
+  firmware:
+    name: Firmware (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    container: debian:stable
+    needs: revision
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: pico
+            suffix: rp2040
+          - board: pico_w
+            suffix: rp2040_w
+          - board: pico2
+            suffix: rp2350
+          - board: pico2_w
+            suffix: rp2350_w
+
+    steps:
+    - name: Install dependencies
+      run: |
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+          ca-certificates \
+          git \
+          g++ \
+          cmake \
+          ninja-build \
+          python3 \
+          gcc-arm-none-eabi \
+          libnewlib-arm-none-eabi \
+          libstdc++-arm-none-eabi-newlib
+
+    - uses: actions/checkout@v7
+
+    - name: Fetch Pico SDK ${{ env.PICO_SDK_VERSION }}
+      run: |
+        git clone --quiet --depth 1 --branch "$PICO_SDK_VERSION" \
+          --recurse-submodules --shallow-submodules \
+          https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+
+    - name: Configure
+      run: |
+        arm-none-eabi-gcc --version
+        cmake -G Ninja -B build \
+          -DFIRMWARE_BOARD=${{ matrix.board }} \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+          -DPICO_SDK_PATH="$RUNNER_TEMP/pico-sdk"
+
+    - name: Build
+      run: |
+        cmake --build build
+        mkdir -p fw-out
+        cp build/firmware/syntalos-weft.uf2 \
+          "fw-out/weft-${{ needs.revision.outputs.version }}_${{ matrix.suffix }}.uf2"
+
+    - name: Upload firmware image
+      uses: actions/upload-artifact@v7
+      with:
+        name: firmware-${{ matrix.suffix }}
+        path: fw-out/*.uf2
+        if-no-files-found: error
+
+
+  build-windows:
+    name: Windows
+    runs-on: windows-latest
+    needs: [revision, firmware]
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: ucrt64
+        update: true
+        pacboy: >-
+          cmake:p
+          ninja:p
+          gcc:p
+          librsvg:p
+          icoutils:p
+          catch:p
+          qt6-base:p
+          qt6-serialport:p
+
+    - name: Configure
+      run: |
+        cmake -G Ninja -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/win64-deploy/Weft-${{ needs.revision.outputs.version }}" \
+          -DFIRMWARE=OFF \
+          -DDOCS=OFF
+
+    - name: Build
+      run: cmake --build build
+
+    - name: Test
+      run: ctest --test-dir build --output-on-failure
+
+    - name: Download firmware images
+      uses: actions/download-artifact@v8
+      with:
+        pattern: firmware-*
+        path: fw-images
+        merge-multiple: true
+
+    - name: Install & Bundle
+      run: |
+        cmake --install build
+
+        DEPLOY_DIR="$GITHUB_WORKSPACE/win64-deploy/Weft-${{ needs.revision.outputs.version }}"
+        windeployqt \
+          --no-translations \
+          "$DEPLOY_DIR/bin/weft-workbench.exe"
+
+        # the MinGW runtime and the libraries Qt pulls in
+        ldd "$DEPLOY_DIR/bin/weft-workbench.exe" \
+          | awk '/\/ucrt64\/bin/ { print $3 }' \
+          | while read -r dll; do
+                install -v -p "$dll" "$DEPLOY_DIR/bin/"
+            done
+
+        mkdir -p "$DEPLOY_DIR/firmware"
+        cp -v fw-images/*.uf2 "$DEPLOY_DIR/firmware/"
+
+        cp LICENSE "$DEPLOY_DIR/LICENSE.txt"
+        cp contrib/LICENSES.3rd-party "$DEPLOY_DIR/LICENSES_3rd-party.txt"
+        cp README.md NEWS.md "$DEPLOY_DIR/"
+
+    - name: Build installer
+      uses: Minionguyjpro/Inno-Setup-Action@v1.2.9
+      with:
+        path: contrib/win-installer.iss
+        options: |-
+          /DAppVersion=${{ needs.revision.outputs.version }}
+          /DAppVersionNumeric=${{ needs.revision.outputs.version-numeric }}
+          /DDeployDir=..\win64-deploy\Weft-${{ needs.revision.outputs.version }}
+
+    - name: Upload Windows installer
+      uses: actions/upload-artifact@v7
+      with:
+        name: Weft-${{ needs.revision.outputs.version }}_setup_win64
+        path: contrib/output/Weft-*_Setup_win64.exe
+        if-no-files-found: error
+
+    - name: Upload Windows build as ZIP
+      uses: actions/upload-artifact@v7
+      with:
+        name: Weft-${{ needs.revision.outputs.version }}_win64
+        path: win64-deploy/

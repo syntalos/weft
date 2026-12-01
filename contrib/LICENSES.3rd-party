@@ -1,0 +1,19 @@
+# License Information for Libraries Bundled with Weft
+
+This file is meant for the Windows builds of Weft Workbench. On Linux,
+the libraries come from the distribution.
+
+## Weft (libweft, Weft Workbench, firmware)
+Licensed under the MPL-2.0, see `LICENSE.txt` for details.
+
+## Qt
+LGPL-3+ and others, see <https://doc.qt.io/qt-6/licensing.html> for
+Qt license details.
+
+## Raspberry Pi Pico SDK (firmware images)
+3-clause BSD License, see <https://github.com/raspberrypi/pico-sdk/blob/master/LICENSE.TXT>.
+The SDK bundles TinyUSB, which is MIT-licensed.
+
+## MinGW-w64 runtime
+The GCC runtime libraries (libgcc, libstdc++, libwinpthread) are distributed under the
+GPL-3+ with the GCC Runtime Library Exception and the MIT/ZPL licenses respectively.
