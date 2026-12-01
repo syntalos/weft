@@ -77,18 +77,33 @@ Its image is `build/fw-pico2/firmware/syntalos-weft.uf2`. Loading both presets i
 
 ## Flashing
 
-First time (or after a broken firmware): hold the BOOTSEL button while plugging the board in,
+Every [release](https://github.com/syntalos/weft/releases) has prebuilt firmware images,
+so there is no need to build the firmware yourself. Pick the one for your board:
+
+| Board    | Image                         |
+|----------|-------------------------------|
+| Pico     | `weft-<version>_rp2040.uf2`   |
+| Pico W   | `weft-<version>_rp2040_w.uf2` |
+| Pico 2   | `weft-<version>_rp2350.uf2`   |
+| Pico 2 W | `weft-<version>_rp2350_w.uf2` |
+
+The Windows installer of Weft Workbench ships the same images, the "Weft Firmware Images"
+entry in the start menu opens their folder.
+
+First time (or if the firmware is broken): Hold the BOOTSEL button while plugging the board in,
 then either copy the `.uf2` file onto the `RPI-RP2` / `RP2350` mass-storage drive or run
 
 ```sh
-picotool load -x build/dev/firmware-pico2/build/firmware/syntalos-weft.uf2
+picotool load -x weft-0.1.0_rp2350.uf2
 ```
 
 A board that already runs Weft can be re-flashed without touching the button:
 
 ```sh
-picotool load -f -x build/dev/firmware-pico2/build/firmware/syntalos-weft.uf2
+picotool load -f -x weft-0.1.0_rp2350.uf2
 ```
+
+Images you built yourself (see above) are flashed the same way.
 
 
 ## Host library
@@ -154,4 +169,3 @@ weft-cli bootsel               # reboot into the USB bootloader
 `build/dev/tools/weft-cli`. Pin configuration persists between CLI invocations,
 and `weft-cli reset` clears it. For round-trip and clock measurements and the loopback test,
 use Weft Workbench.
-
