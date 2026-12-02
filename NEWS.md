@@ -1,6 +1,6 @@
 Version 0.1.0
 -------------
-Released: 2026-xx-xx
+Released: 2026-12-02
 
 ### Notes:
- * First release
+ * Initial test release

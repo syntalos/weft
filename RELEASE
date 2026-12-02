@@ -1,0 +1,48 @@
+Weft Release Notes
+==================
+
+1. Set variables
+
+OLD_VERSION="0.1.0"
+NEW_VERSION="0.1.1"
+
+2. Write NEWS entries for Weft in the same format as usual.
+
+git shortlog v$OLD_VERSION.. | grep -i -v trivial | grep -v Merge > NEWS.new
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Version 0.1.1
+-------------
+Released: 2026-xx-xx
+
+### Notes:
+
+### Features:
+
+### Bugfixes:
+
+### Miscellaneous:
+
+### Contributors:
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+3. Make sure the version in CMakeLists.txt and meson.build is $NEW_VERSION.
+   The release workflow refuses tags that do not match it.
+
+4. Commit changes in Weft git:
+
+git commit -a -m "Release version $NEW_VERSION"
+git tag -s -f -m "Release $NEW_VERSION" v$NEW_VERSION <gpg password>
+git push && git push --tags
+
+5. Wait for GitHub Actions to build the firmware images and the Windows
+   installer, and to publish the release
+
+6. Do post release version bump in CMakeLists.txt, meson.build, RELEASE
+
+7. Commit trivial changes:
+
+git commit -a -m "trivial: post release version bump"
+git push
+
+8. Announce the new release
