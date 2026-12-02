@@ -5,7 +5,7 @@
 # too, e.g. for IDEs: cmake --preset firmware-pico2
 cmake_minimum_required(VERSION 3.21)
 
-set(WEFT_VERSION 0.1.0)
+set(WEFT_VERSION 0.1.1)
 
 # Debian's pico-sdk-source package installs the SDK to /usr/src/pico-sdk
 set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}" CACHE PATH "Location of the Raspberry Pi Pico SDK")
